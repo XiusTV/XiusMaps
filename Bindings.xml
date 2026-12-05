@@ -1,0 +1,5 @@
+<Bindings>
+	<Binding name="XIUSMAPS_SEARCH" category="Xius Maps">XiusMaps_Binding("search")</Binding>
+	<Binding name="XIUSMAPS_QUESTLOG" category="Xius Maps">XiusMaps_Binding("questlog")</Binding>
+	<Binding name="XIUSMAPS_SETTINGS" category="Xius Maps">XiusMaps_Binding("settings")</Binding>
+</Bindings>
