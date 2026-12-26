@@ -46,12 +46,21 @@ end
 
 local function BuildWorld(api, w)
     api:AddSection("World Map")
-    api:AddCheckbox("Enable Azeroth land map", function() return w.enabled ~= false end, function(v)
-        w.enabled = v and true or false
+    api:AddDropdown("Map style", {
+        { value = "satellite", text = "Satellite mode" },
+        { value = "classic", text = "Blizzard classic map" },
+    }, function()
+        return (w.enabled ~= false) and "satellite" or "classic"
+    end, function(v)
+        w.enabled = v ~= "classic"
         ns.ApplyWorldSettings()
     end)
     api:AddCheckbox("Flight points", function() return w.showFlights ~= false end, function(v)
         w.showFlights = v and true or false
+        ns.ApplyWorldSettings()
+    end)
+    api:AddCheckbox("Flight lines", function() return w.showFlightPaths ~= false end, function(v)
+        w.showFlightPaths = v and true or false
         ns.ApplyWorldSettings()
     end)
     api:AddCheckbox("Boats & zeppelins", function() return w.showTransit ~= false end, function(v)

@@ -1,6 +1,6 @@
 --[[
     Xius Maps — Flight — GPS
-    Right-click the map, or Ctrl-left-click it, to start navigation.
+    Ctrl-left-click the map to start navigation.
     Left-clicking a trainer or shop only shows where they are.
     Guidance routes with the flight master you can use, plus hearthstone,
     boats, zeppelins, and the tram. The arrow points at that next step.
@@ -24,6 +24,8 @@ local UIParent = UIParent
 local Safe = ns.Safe
 local GPS = {}
 ns.GPS = GPS
+_G.XiusMaps = _G.XiusMaps or {}
+_G.XiusMaps.GPS = GPS
 
 local ARROW_TEX = "Interface\\AddOns\\XiusMaps\\Art\\gps_arrow.tga"
 local FLIGHT_TEX = "Interface\\Minimap\\Tracking\\FlightMaster"
@@ -221,6 +223,11 @@ end
 
 local function SkinGPSCard(f)
     if f.SetBackdrop then
+        local lib = _G.XiusCoreSettingsLib or _G.XiusUISettingsLib
+        if lib and lib.ApplyFrameTheme then
+            lib:ApplyFrameTheme(f, "compact")
+            return
+        end
         if _G.XiusCore and _G.XiusCore.GuardBackdrop then
             _G.XiusCore:GuardBackdrop(f)
         end
@@ -232,13 +239,17 @@ local function SkinGPSCard(f)
             edgeSize = 12,
             insets = { left = 3, right = 3, top = 3, bottom = 3 },
         })
-        f:SetBackdropColor(0.06, 0.05, 0.04, 0.88)
-        f:SetBackdropBorderColor(0.80, 0.64, 0.30, 0.95)
+        f:SetBackdropColor(0.06, 0.05, 0.04, 0.84)
+        local cr, cg, cb = 0.80, 0.64, 0.30
+        if _G.XiusUI and _G.XiusUI.Media and _G.XiusUI.Media.GetClassColor then
+            cr, cg, cb = _G.XiusUI.Media:GetClassColor(cr, cg, cb)
+        end
+        f:SetBackdropBorderColor(cr, cg, cb, 0.92)
         return
     end
     local bg = f:CreateTexture(nil, "BACKGROUND")
     bg:SetAllPoints()
-    bg:SetColorTexture(0.06, 0.05, 0.04, 0.88)
+    bg:SetColorTexture(0.06, 0.05, 0.04, 0.84)
 end
 
 local function FormatETA(sec)
@@ -470,6 +481,10 @@ local function HideGuidance()
     end
     if state.popup then
         state.popup:Hide()
+    end
+    local core = _G.XiusCore or _G.XiusUI
+    if type(core) == "table" and type(core.GPSArrow) == "table" and type(core.GPSArrow.ClearTarget) == "function" then
+        core.GPSArrow.ClearTarget("XiusMaps")
     end
 end
 
@@ -2194,22 +2209,7 @@ function GPS.Update()
         state.popup:Hide()
     end
     if db.gpsArrow ~= false then
-        local card = EnsureArrow()
-        card:SetScale(scale)
-        card:Show()
-        if rot and card.tex.SetRotation and not onTaxi then
-            card.tex:SetRotation(rot)
-        end
-        if yards and yards <= 60 then
-            card.tex:SetVertexColor(0.45, 1, 0.55, 1)
-        else
-            card.tex:SetVertexColor(1, 1, 1, 1)
-        end
-
         local flying = guide and (guide.kind == "fly" or guide.text == "Flight Master")
-        if card.icon then
-            card.icon:SetShown(flying and true or false)
-        end
         local heading = (guide and guide.text) or wp.title or "Destination"
         local detail = (guide and guide.detail) or (wp.title or "Map pin")
         if detail == "Map pin" and wp.mapID and C_Map and C_Map.GetMapInfo then
@@ -2222,33 +2222,71 @@ function GPS.Update()
                 end
             end
         end
-        if card.title then
-            card.title:ClearAllPoints()
-            card.title:SetPoint("TOPLEFT", card, "TOPLEFT", flying and 80 or 62, -9)
-            card.title:SetPoint("TOPRIGHT", card, "TOPRIGHT", -22, -9)
-            card.title:SetText(heading)
-        end
-        if card.detail then
-            card.detail:SetText(detail)
-        end
-        if card.dist then
-            local totalText = FormatETA(state.totalETA)
-            if onTaxi then
-                card.dist:SetText(totalText ~= "" and ("In flight  -  ETA ~" .. totalText) or "In flight")
-            elseif guide and (guide.kind == "teleport" or guide.kind == "hearth") then
-                card.dist:SetText(totalText ~= "" and ("Teleport  -  ETA ~" .. totalText) or "Cast teleport")
-            elseif yards then
-                if totalText ~= "" then
-                    card.dist:SetText(string_format("%d yd  -  ETA ~%s", math_floor(yards + 0.5), totalText))
-                else
-                    card.dist:SetText(string_format("%d yd", math_floor(yards + 0.5)))
-                end
+        local totalText = FormatETA(state.totalETA)
+        local distStr
+        if onTaxi then
+            distStr = totalText ~= "" and ("In flight  -  ETA ~" .. totalText) or "In flight"
+        elseif guide and (guide.kind == "teleport" or guide.kind == "hearth") then
+            distStr = totalText ~= "" and ("Teleport  -  ETA ~" .. totalText) or "Cast teleport"
+        elseif yards then
+            if totalText ~= "" then
+                distStr = string_format("%d yd  -  ETA ~%s", math_floor(yards + 0.5), totalText)
             else
-                card.dist:SetText(totalText ~= "" and ("ETA ~" .. totalText) or "")
+                distStr = string_format("%d yd", math_floor(yards + 0.5))
+            end
+        else
+            distStr = totalText ~= "" and ("ETA ~" .. totalText) or ""
+        end
+
+        local core = _G.XiusCore or _G.XiusUI
+        local shared = type(core) == "table" and type(core.GPSArrow) == "table" and core.GPSArrow or nil
+        if shared and type(shared.SetTarget) == "function" then
+            if state.arrow then
+                state.arrow:Hide()
+            end
+            local payload = state._arrowPayload
+            if not payload then
+                payload = { priority = 100, onClose = GPS.Clear }
+                state._arrowPayload = payload
+            end
+            payload.heading = heading
+            payload.detail = detail
+            payload.distText = distStr
+            payload.rotation = (not onTaxi) and rot or nil
+            payload.kind = (yards and yards <= 60) and "nearby" or "travel"
+            payload.flying = flying and true or false
+            payload.scale = scale
+            shared.SetTarget("XiusMaps", payload)
+        else
+            local card = EnsureArrow()
+            card:SetScale(scale)
+            card:Show()
+            if rot and card.tex.SetRotation and not onTaxi then
+                card.tex:SetRotation(rot)
+            end
+            if yards and yards <= 60 then
+                card.tex:SetVertexColor(0.45, 1, 0.55, 1)
+            else
+                card.tex:SetVertexColor(1, 1, 1, 1)
+            end
+            if card.icon then
+                card.icon:SetShown(flying and true or false)
+            end
+            if card.title then
+                card.title:ClearAllPoints()
+                card.title:SetPoint("TOPLEFT", card, "TOPLEFT", flying and 80 or 62, -9)
+                card.title:SetPoint("TOPRIGHT", card, "TOPRIGHT", -22, -9)
+                card.title:SetText(heading)
+            end
+            if card.detail then
+                card.detail:SetText(detail)
+            end
+            if card.dist then
+                card.dist:SetText(distStr)
             end
         end
-    elseif state.arrow then
-        state.arrow:Hide()
+    else
+        HideGuidance()
     end
 end
 
@@ -2311,6 +2349,10 @@ function GPS.ResetArrow()
     local db = DB()
     db.gpsArrowPos = nil
     db.gpsPopupPos = nil
+    local core = _G.XiusCore or _G.XiusUI
+    if type(core) == "table" and type(core.GPSArrow) == "table" and type(core.GPSArrow.ResetPosition) == "function" then
+        core.GPSArrow.ResetPosition()
+    end
     if state.arrow then
         RestorePoint(state.arrow, "gpsArrowPos", 0, 168)
     end

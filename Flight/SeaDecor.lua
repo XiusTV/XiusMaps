@@ -107,16 +107,9 @@ function SeaDecor.Refresh()
     end
     local bw, bh = Tiles.GetDimensions()
     local display = Tiles.GetDisplayMapID()
-    local painted = display == 947 or display == 1414 or display == 1415
+    local painted = Tiles.UsesPainted and Tiles.UsesPainted() and (display == 947 or display == 1414 or display == 1415)
     if not painted then
-        -- Native Outland, city, and zone art already covers the whole map.
-        state.layer:Hide()
-        return
-    end
-    -- The painted dark sea already has the ocean art. Extra parchment sprites
-    -- only draw when that sea style is chosen.
-    local parchment = Tiles.GetSeaStyle and Tiles.GetSeaStyle() == "parchment"
-    if not parchment then
+        -- Blizzard flight-map art, Outland, cities, and zones already fill the map.
         state.layer:Hide()
         return
     end

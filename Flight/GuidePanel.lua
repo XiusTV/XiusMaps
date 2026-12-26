@@ -80,6 +80,11 @@ end
 
 local function Skin(frame, inset)
     if frame.SetBackdrop then
+        local lib = _G.XiusCoreSettingsLib or _G.XiusUISettingsLib
+        if lib and lib.ApplyFrameTheme then
+            lib:ApplyFrameTheme(frame, "panel")
+            return
+        end
         if _G.XiusCore and _G.XiusCore.GuardBackdrop then
             _G.XiusCore:GuardBackdrop(frame)
         end
@@ -91,8 +96,12 @@ local function Skin(frame, inset)
             edgeSize = 14,
             insets = { left = 3, right = 3, top = 3, bottom = 3 },
         })
-        frame:SetBackdropColor(0.04, 0.04, 0.05, 0.96)
-        frame:SetBackdropBorderColor(0.72, 0.58, 0.28, 0.95)
+        frame:SetBackdropColor(0.05, 0.05, 0.06, 0.85)
+        local cr, cg, cb = 0.72, 0.58, 0.28
+        if _G.XiusUI and _G.XiusUI.Media and _G.XiusUI.Media.GetClassColor then
+            cr, cg, cb = _G.XiusUI.Media:GetClassColor(cr, cg, cb)
+        end
+        frame:SetBackdropBorderColor(cr, cg, cb, 0.92)
         return
     end
     if not frame._fill then
@@ -174,7 +183,7 @@ local function Row(index)
             Guide.ToggleGroup(self.toggleKey)
             return
         end
-        if button == "RightButton" and self.gps and ns.GPS then
+        if button == "LeftButton" and IsControlKeyDown and IsControlKeyDown() and self.gps and ns.GPS then
             ns.GPS.SetWaypoint(self.gps.mapID, self.gps.x, self.gps.y, self.gps.title)
             return
         end

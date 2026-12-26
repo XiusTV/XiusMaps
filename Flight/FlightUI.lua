@@ -1911,7 +1911,7 @@ end
 
 function UI.ZoomToContinent(instant)
     local cont = Data.CONTINENTS[State.continentID]
-    if cont and cont.notOnAzeroth then
+    if (cont and cont.notOnAzeroth) or (Tiles.UsesPainted and not Tiles.UsesPainted()) then
         UI.ZoomToRect(0, 0, 1, 1, 1.0, instant)
         return
     end
@@ -2057,7 +2057,7 @@ local function LightRefitView()
     local mode = State.viewMode or Tiles.GetViewMode() or "continent"
     local u0, v0, u1, v1 = 0, 0, 1, 1
     local pad = 1.0
-    if mode ~= "world" and not (cont and cont.notOnAzeroth) then
+    if mode ~= "world" and not (cont and cont.notOnAzeroth) and not (Tiles.UsesPainted and not Tiles.UsesPainted()) then
         local ar = (Data.GetPaintedAzerothRect and Data.GetPaintedAzerothRect(State.continentID))
             or Data.GetAzerothRect(State.continentID)
         if ar then
@@ -2473,7 +2473,7 @@ function UI.ApplyTheme()
         Guide.Refresh()
     end
     if UI.vpOcean then
-        if Tiles.GetSeaStyle and Tiles.GetSeaStyle() == "parchment" and Tiles.GetDisplayMapID and (Tiles.GetDisplayMapID() == 947 or Tiles.GetDisplayMapID() == 1414 or Tiles.GetDisplayMapID() == 1415) then
+        if Tiles.GetSeaStyle and Tiles.GetSeaStyle() == "parchment" then
             UI.vpOcean:SetColorTexture(0.72, 0.62, 0.42, 1)
         else
             UI.vpOcean:SetColorTexture(0.04, 0.08, 0.12, 1)
@@ -2922,7 +2922,7 @@ function UI.CreateWindow()
         cam.dragging = false
         viewport:SetScript("OnUpdate", nil)
         if not wasDrag then
-            local navigate = button == "RightButton" or (button == "LeftButton" and IsControlKeyDown and IsControlKeyDown())
+            local navigate = button == "LeftButton" and IsControlKeyDown and IsControlKeyDown()
             if navigate and GPS then
                 local mx, my = ViewportCursorLocal()
                 if mx and my then
@@ -3188,13 +3188,13 @@ function UI.HookWorldMapLayer()
     local worldMap = _G.WorldMapFrame
     if worldMap and not UI._worldMapHooked then
         UI._worldMapHooked = true
-        worldMap:HookScript("OnShow", function()
+        ns.AfterWorldMapShow(function()
             UI.SyncWorldMapLayer()
             if worldMap.Raise and not (InCombatLockdown and InCombatLockdown()) then
                 pcall(worldMap.Raise, worldMap)
             end
         end)
-        worldMap:HookScript("OnHide", function()
+        ns.AfterWorldMapHide(function()
             UI.SyncWorldMapLayer()
         end)
     end
@@ -3473,7 +3473,9 @@ ns.Flight.ApplySettings = function()
     if Quests and db.showQuests then
         Quests.Scan()
     end
-    if Tiles and Tiles.ApplySeaStyle then
+    if UI.frame and UI.frame:IsShown() and State.continentID then
+        ns.OpenFlightMap(State.continentID, State.previewMode)
+    elseif Tiles and Tiles.ApplySeaStyle then
         Tiles.ApplySeaStyle()
     end
     if Guide and Guide.OnMapShown then

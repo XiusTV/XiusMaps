@@ -103,7 +103,7 @@ local function Acquire()
             GameTooltip:AddLine(self.tip2, pal.ink[1], pal.ink[2], pal.ink[3], true)
         end
         if self.gps then
-            GameTooltip:AddLine("Right-click to navigate.", 0.8, 0.8, 0.8)
+            GameTooltip:AddLine("Ctrl-left-click to navigate.", 0.8, 0.8, 0.8)
         end
         GameTooltip:Show()
     end)
@@ -111,7 +111,7 @@ local function Acquire()
         GameTooltip:Hide()
     end)
     btn:SetScript("OnClick", function(self, button)
-        if button == "RightButton" then
+        if button == "LeftButton" and IsControlKeyDown and IsControlKeyDown() then
             if self.gps and ns.GPS then
                 ns.GPS.SetWaypoint(self.gps.mapID, self.gps.x, self.gps.y, self.tip)
             end

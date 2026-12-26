@@ -417,7 +417,7 @@ local function EnsurePanel()
     end)
     editBox = eb
 
-    WorldMapFrame:HookScript("OnHide", function()
+    ns.AfterWorldMapHide(function()
         if panel then
             panel:Hide()
         end

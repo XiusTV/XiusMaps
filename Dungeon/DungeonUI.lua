@@ -28,6 +28,7 @@ local C_Item = C_Item
 local IsModifiedClick = IsModifiedClick
 local HandleModifiedItemClick = HandleModifiedItemClick
 local hooksecurefunc = hooksecurefunc
+local securecallfunction = securecallfunction
 
 local Safe = ns.Safe
 local Dungeon = ns.Dungeon
@@ -48,6 +49,9 @@ local hookedWorldMap = false
 local holdWorldMap = false
 local autoOpenQueued = false
 local CurrentDungeonID
+local PlayerHyjalRaid
+local NormalizePlace
+local DungeonIDByZoneNames
 local refs = {
     floorBtns = {},
     tilePool = {},
@@ -1541,21 +1545,25 @@ local function EnsureEmbedded()
             ns.WorldMap.SyncQuestPane()
         end
         local toggle = WorldMapFrame and WorldMapFrame.SidePanelToggle
-        if toggle then
-            if not toggle._xiusDungeonHooked then
+        if toggle and not (InCombatLockdown and InCombatLockdown()) then
+            if not toggle._xiusDungeonHooked and toggle.Show then
                 toggle._xiusDungeonHooked = true
-                toggle:HookScript("OnShow", function(btn)
-                    if hostFrame and hostFrame:IsShown() then
-                        btn:SetAlpha(0)
-                        btn:EnableMouse(false)
-                        btn:Hide()
+                hooksecurefunc(toggle, "Show", function(btn)
+                    if hostFrame and hostFrame:IsShown() and not (InCombatLockdown and InCombatLockdown()) then
+                        if securecallfunction then
+                            pcall(securecallfunction, btn.SetAlpha, btn, 0)
+                            pcall(securecallfunction, btn.EnableMouse, btn, false)
+                            pcall(securecallfunction, btn.Hide, btn)
+                        end
                     end
                 end)
             end
             state.hidSideToggle = true
-            toggle:SetAlpha(0)
-            toggle:EnableMouse(false)
-            toggle:Hide()
+            if securecallfunction then
+                pcall(securecallfunction, toggle.SetAlpha, toggle, 0)
+                pcall(securecallfunction, toggle.EnableMouse, toggle, false)
+                pcall(securecallfunction, toggle.Hide, toggle)
+            end
         end
         if _G.XiusCore_RefreshQuestCollapser then
             pcall(_G.XiusCore_RefreshQuestCollapser)
@@ -1574,9 +1582,11 @@ local function EnsureEmbedded()
             state.hidSideToggle = false
             -- Xius Maps keeps the stock side toggle hidden; its own arrow replaces it.
             local toggle = WorldMapFrame.SidePanelToggle
-            toggle:SetAlpha(0)
-            toggle:EnableMouse(false)
-            toggle:Hide()
+            if not (InCombatLockdown and InCombatLockdown()) and securecallfunction then
+                pcall(securecallfunction, toggle.SetAlpha, toggle, 0)
+                pcall(securecallfunction, toggle.EnableMouse, toggle, false)
+                pcall(securecallfunction, toggle.Hide, toggle)
+            end
         end
         if _G.XiusCore_RefreshQuestCollapser then
             pcall(_G.XiusCore_RefreshQuestCollapser)
@@ -1590,7 +1600,7 @@ local function EnsureEmbedded()
 
     if not hookedWorldMap then
         hookedWorldMap = true
-        WorldMapFrame:HookScript("OnHide", function()
+        ns.AfterWorldMapHide(function()
             if hostFrame and hostFrame:IsShown() then
                 hostFrame:Hide()
             end
@@ -1602,6 +1612,12 @@ local function EnsureEmbedded()
             if state.instanceID and CurrentDungeonID() == state.instanceID then
                 return
             end
+            if state.instanceID and DungeonIDByZoneNames and DungeonIDByZoneNames() == state.instanceID then
+                return
+            end
+            if state.instanceID == 2981 and PlayerHyjalRaid() then
+                return
+            end
             hostFrame:Hide()
         end)
     end
@@ -1611,35 +1627,412 @@ local function EnsureEmbedded()
 end
 
 local function PlayerInsideInstance()
-    if type(IsInInstance) ~= "function" then
-        return false
+    if type(IsInInstance) == "function" then
+        local ok, inside, kind = pcall(IsInInstance)
+        kind = ok and Safe.String(kind) or nil
+        local flagged = false
+        if ok and not Safe.IsSecret(inside) then
+            flagged = inside and true or false
+        end
+        if flagged and kind ~= "pvp" and kind ~= "arena" and kind ~= "none" then
+            return true
+        end
     end
-    local ok, inside, kind = pcall(IsInInstance)
-    kind = ok and Safe.String(kind) or nil
-    if not ok or not Safe.Flag(inside) then
-        return false
+    if GetInstanceInfo then
+        local ok, _, kind = pcall(GetInstanceInfo)
+        kind = ok and Safe.String(kind) or nil
+        if kind == "party" or kind == "raid" or kind == "scenario" then
+            return true
+        end
     end
-    return kind ~= "pvp" and kind ~= "arena" and kind ~= "none"
+    return false
 end
+
+local DUNGEON_NAME_ALIAS = {
+    thestockade = 34,
+    stockade = 34,
+    stormwindstockade = 34,
+    stockades = 34,
+    hyjalsummit = 2981,
+    battleformounthyjal = 2981,
+    thebattleformounthyjal = 2981,
+    onyxia = 249,
+    onyxiaslair = 249,
+    barrowdeeps = 3052,
+    thebarrowdeeps = 3052,
+    barrowsdeep = 3052,
+    scholomance = 289,
+    stratholme = 329,
+    deadmines = 36,
+    thedeadmines = 36,
+    diremaul = 429,
+    blackrockspire = 229,
+    lowerblackrockspire = 229,
+    upperblackrockspire = 229,
+}
+
+local INSTANCE_ALIAS = {
+    [534] = 2981,
+    [2981] = 2981,
+}
+
+local UIMAP_INSTANCE = {
+    [225] = 34,
+}
+
+-- Outdoor Mount Hyjal and the raid can share this map. Only the raid opens Hyjal Summit.
+local UIMAP_INSTANCE_INSIDE = {
+    [2482] = 2981,
+}
 
 local function DungeonIDByName(name)
     name = Safe.String(name)
     if not name or name == "" then
         return nil
     end
+    local want = NormalizePlace(name)
+    local alias = want and DUNGEON_NAME_ALIAS[want]
+    if alias and GetArtEntry(alias) then
+        return alias
+    end
     local data = ns.DungeonData
     if type(data) ~= "table" then
         return nil
     end
     for id, meta in pairs(data) do
-        if type(meta) == "table" and meta.name == name and GetArtEntry(id) then
-            return id
+        if type(meta) == "table" and GetArtEntry(id) then
+            local have = NormalizePlace(meta.name)
+            if meta.name == name or (want and have and (have == want or string_find(want, have, 1, true) or string_find(have, want, 1, true))) then
+                return id
+            end
         end
     end
     return nil
 end
 
+-- These names belong to the Hyjal Summit raid. Outdoor Mount Hyjal uses other names.
+local HYJAL_RAID_PLACE = {
+    hyjalsummit = true,
+    theundergrove = true,
+    undergrove = true,
+    emeraldantechamber = true,
+    dreamboundpinnacle = true,
+    pinnacleofthedream = true,
+    southernpeaks = true,
+    verdantlabyrinth = true,
+    therootspire = true,
+    rootspire = true,
+    hyjalcaverns = true,
+    thesunkenmonolith = true,
+    sunkenmonolith = true,
+    burialchamber = true,
+}
+
+local function HyjalRaidPlace(name)
+    local want = NormalizePlace(name)
+    if not want or not GetArtEntry(2981) then
+        return nil
+    end
+    if HYJAL_RAID_PLACE[want] then
+        return 2981
+    end
+    for key in pairs(HYJAL_RAID_PLACE) do
+        if string_find(want, key, 1, true) then
+            return 2981
+        end
+    end
+    return nil
+end
+
+local function ReadPlace(fn)
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local ok, value = pcall(fn)
+    return ok and Safe.String(value) or nil
+end
+
+-- Hyjal Summit is a separate map. Its floors sit in their own coordinates,
+-- while outdoor Mount Hyjal stays on the Kalimdor ground around y -4000.
+local function PlayerWorldSample()
+    if type(UnitPosition) ~= "function" then
+        return nil, nil, nil
+    end
+    local ok, x, y, _, mapID = pcall(UnitPosition, "player")
+    if not ok then
+        return nil, nil, nil
+    end
+    return Safe.Number(x), Safe.Number(y), Safe.Number(mapID)
+end
+
+local function InHyjalRaidSpace(x, y)
+    if not (x and y) or y < 0 then
+        return false
+    end
+    if x >= 5600 and x <= 9800 and y >= 1500 and y <= 4200 then
+        return true
+    end
+    if x >= 1800 and x <= 3000 and y >= 2700 and y <= 3800 then
+        return true
+    end
+    return false
+end
+
+local function HyjalOutdoorContext(mapID)
+    if mapID == 2482 then
+        return true
+    end
+    local zone = NormalizePlace(ReadPlace(GetAreaText)) or NormalizePlace(ReadPlace(GetRealZoneText)) or NormalizePlace(ReadPlace(GetZoneText))
+    return zone == "mounthyjal" or zone == "hyjalsummit"
+end
+
+local function BannerPlace(name)
+    local widget = name and _G[name]
+    if not (widget and widget.GetText) then
+        return nil
+    end
+    local ok, text = pcall(widget.GetText, widget)
+    return ok and Safe.String(text) or nil
+end
+
+PlayerHyjalRaid = function()
+    if not GetArtEntry(2981) then
+        return nil
+    end
+    -- The on-screen banner says Hyjal Summit. That is GetAreaText and the
+    -- zone-text widgets, which can differ from the map instance name.
+    if HyjalRaidPlace(ReadPlace(GetAreaText))
+        or HyjalRaidPlace(ReadPlace(GetZoneText))
+        or HyjalRaidPlace(ReadPlace(GetRealZoneText))
+        or HyjalRaidPlace(ReadPlace(GetMinimapZoneText))
+        or HyjalRaidPlace(ReadPlace(GetSubZoneText))
+        or HyjalRaidPlace(BannerPlace("ZoneTextString"))
+        or HyjalRaidPlace(BannerPlace("SubZoneTextString"))
+        or HyjalRaidPlace(BannerPlace("MinimapZoneText")) then
+        return 2981
+    end
+    local x, y, unitMap = PlayerWorldSample()
+    if unitMap == 2981 or unitMap == 534 then
+        return 2981
+    end
+    if GetInstanceInfo then
+        local ok, instName, instKind, _, _, _, _, _, instID = pcall(GetInstanceInfo)
+        if ok then
+            local id = Safe.Number(instID)
+            if id == 2981 or id == 534 then
+                return 2981
+            end
+            if HyjalRaidPlace(Safe.String(instName)) then
+                return 2981
+            end
+            local kind = Safe.String(instKind)
+            if kind == "raid" and NormalizePlace(Safe.String(instName)) == "mounthyjal" then
+                return 2981
+            end
+        end
+    end
+    local mapID
+    if C_Map and C_Map.GetBestMapForUnit then
+        local ok, best = pcall(C_Map.GetBestMapForUnit, "player")
+        mapID = ok and Safe.Number(best) or nil
+    end
+    -- The client can keep calling this Mount Hyjal and map 2482. Raid
+    -- coordinates are the reliable sign that the player is inside the summit.
+    if InHyjalRaidSpace(x, y) and (HyjalOutdoorContext(mapID) or unitMap == 2482 or mapID == 2482) then
+        return 2981
+    end
+    if mapID ~= 2482 then
+        return nil
+    end
+    if PlayerInsideInstance() then
+        return 2981
+    end
+    -- A missing outdoor position on map 2482, with no outdoor Hyjal coordinates,
+    -- means the player is inside the raid even though the zone still says Mount Hyjal.
+    if C_Map.GetPlayerMapPosition and not (x and y and y < 0) then
+        local okP, pos = pcall(C_Map.GetPlayerMapPosition, 2482, "player")
+        local px, py
+        if okP and pos and not Safe.IsSecret(pos) then
+            px, py = Safe.XY(pos)
+        end
+        if not (px and py) and HyjalOutdoorContext(mapID) then
+            return 2981
+        end
+    end
+    return nil
+end
+
+local function DungeonIDByPlayerMap()
+    if not (C_Map and C_Map.GetBestMapForUnit) then
+        return nil
+    end
+    local ok, mapID = pcall(C_Map.GetBestMapForUnit, "player")
+    mapID = ok and Safe.Number(mapID) or nil
+    local mapped = mapID and UIMAP_INSTANCE[mapID]
+    if mapped and GetArtEntry(mapped) then
+        return mapped
+    end
+    local insideMap = mapID and UIMAP_INSTANCE_INSIDE[mapID]
+    if insideMap and PlayerInsideInstance() and GetArtEntry(insideMap) then
+        return insideMap
+    end
+    if mapID and C_Map.GetMapInfo then
+        local infoOK, info = pcall(C_Map.GetMapInfo, mapID)
+        local mapName = infoOK and type(info) == "table" and Safe.String(info.name) or nil
+        return DungeonIDByName(mapName)
+    end
+    return nil
+end
+
+-- Forever can hide the player map and position inside Hyjal Summit. The last
+-- outdoor spot, saved while the player is still outside, tells the raid apart
+-- from The Barrow Deeps.
+local lastOutdoor = {}
+
+local function MapRestricted()
+    if not (C_RestrictedActions and C_RestrictedActions.IsAddOnRestrictionActive and Enum and Enum.AddOnRestrictionType) then
+        return false
+    end
+    local kind = Enum.AddOnRestrictionType.Map
+    if kind == nil then
+        return false
+    end
+    local ok, active = pcall(C_RestrictedActions.IsAddOnRestrictionActive, kind)
+    return ok and Safe.Flag(active) or false
+end
+
+local function PlayerMapMissing()
+    local mapID
+    if C_Map and C_Map.GetBestMapForUnit then
+        local ok, best = pcall(C_Map.GetBestMapForUnit, "player")
+        mapID = ok and Safe.Number(best) or nil
+    end
+    local x, y = PlayerWorldSample()
+    return not mapID and not (x and y)
+end
+
+local function RememberOutdoor()
+    local db = ns.GetDB and ns.GetDB()
+    if db and type(db.dungeon) == "table" and type(db.dungeon.lastOutdoor) == "table" and not lastOutdoor.x then
+        lastOutdoor.x = Safe.Number(db.dungeon.lastOutdoor.x)
+        lastOutdoor.y = Safe.Number(db.dungeon.lastOutdoor.y)
+        lastOutdoor.map = Safe.Number(db.dungeon.lastOutdoor.map)
+        lastOutdoor.zone = Safe.String(db.dungeon.lastOutdoor.zone)
+        lastOutdoor.place = Safe.String(db.dungeon.lastOutdoor.place)
+        lastOutdoor.instance = Safe.Number(db.dungeon.lastOutdoor.instance)
+        lastOutdoor.t = Safe.Number(db.dungeon.lastOutdoor.t)
+    end
+    local place = ReadPlace(GetAreaText) or ReadPlace(GetZoneText) or ReadPlace(GetRealZoneText) or ReadPlace(GetMinimapZoneText) or BannerPlace("ZoneTextString")
+    if HyjalRaidPlace(place) then
+        lastOutdoor.place = "hyjalsummit"
+    end
+    local mapID
+    if C_Map and C_Map.GetBestMapForUnit then
+        local ok, best = pcall(C_Map.GetBestMapForUnit, "player")
+        mapID = ok and Safe.Number(best) or nil
+    end
+    local x, y = PlayerWorldSample()
+    if not (mapID and x and y) or InHyjalRaidSpace(x, y) or PlayerInsideInstance() then
+        if db and db.dungeon then
+            db.dungeon.lastOutdoor = lastOutdoor
+        end
+        return
+    end
+    lastOutdoor.x, lastOutdoor.y, lastOutdoor.map = x, y, mapID
+    lastOutdoor.zone = ReadPlace(GetRealZoneText) or ReadPlace(GetZoneText) or ReadPlace(GetAreaText) or lastOutdoor.zone
+    lastOutdoor.t = time and time() or 0
+    if db then
+        db.dungeon = db.dungeon or {}
+        db.dungeon.lastOutdoor = {
+            x = lastOutdoor.x,
+            y = lastOutdoor.y,
+            map = lastOutdoor.map,
+            zone = lastOutdoor.zone,
+            place = lastOutdoor.place,
+            instance = lastOutdoor.instance,
+            t = lastOutdoor.t,
+        }
+    end
+end
+
+local function RememberInstance(id)
+    if not id then
+        return
+    end
+    lastOutdoor.instance = id
+    lastOutdoor.t = time and time() or lastOutdoor.t
+    local db = ns.GetDB and ns.GetDB()
+    if db then
+        db.dungeon = db.dungeon or {}
+        db.dungeon.lastOutdoor = db.dungeon.lastOutdoor or {}
+        db.dungeon.lastOutdoor.instance = id
+        db.dungeon.lastOutdoor.t = lastOutdoor.t
+        db.dungeon.lastOutdoor.place = lastOutdoor.place
+    end
+end
+
+local function Dist2(x, y, ex, ey)
+    local dx, dy = x - ex, y - ey
+    return dx * dx + dy * dy
+end
+
+local function DungeonIDFromHiddenInstance()
+    RememberOutdoor()
+    -- Hyjal Summit is the 20-player raid. This still works after a reload
+    -- inside the raid, when the last outdoor spot was never saved.
+    if GetInstanceInfo then
+        local ok, _, kind, _, _, maxPlayers = pcall(GetInstanceInfo)
+        kind = ok and Safe.String(kind) or nil
+        maxPlayers = ok and Safe.Number(maxPlayers) or nil
+        if maxPlayers == 20 and kind == "raid" and GetArtEntry(2981) then
+            return 2981
+        end
+        if maxPlayers == 10 and kind == "raid" and GetArtEntry(3052) then
+            return 3052
+        end
+        if maxPlayers == 20 and PlayerMapMissing() and GetArtEntry(2981) then
+            return 2981
+        end
+    end
+    if not PlayerMapMissing() and not MapRestricted() then
+        return nil
+    end
+    if lastOutdoor.place == "hyjalsummit" and GetArtEntry(2981) then
+        return 2981
+    end
+    local x, y = lastOutdoor.x, lastOutdoor.y
+    local hyjal = ns.DungeonEntrances and ns.DungeonEntrances[2981]
+    local barrow = ns.DungeonEntrances and ns.DungeonEntrances[3052]
+    if x and y and hyjal and barrow then
+        local hyjalD = Dist2(x, y, hyjal.x, hyjal.y)
+        local barrowD = Dist2(x, y, barrow.x, barrow.y)
+        local limit = 800 * 800
+        if hyjalD <= limit and hyjalD <= barrowD and GetArtEntry(2981) then
+            return 2981
+        end
+        if barrowD <= limit and GetArtEntry(3052) then
+            return 3052
+        end
+    end
+    local saved = lastOutdoor.instance
+    local age = (time and lastOutdoor.t) and (time() - lastOutdoor.t) or nil
+    if saved and GetArtEntry(saved) and age and age >= 0 and age <= 21600 and PlayerMapMissing() then
+        return saved
+    end
+    return nil
+end
+
 CurrentDungeonID = function()
+    local byZone = DungeonIDByZoneNames and DungeonIDByZoneNames()
+    if byZone then
+        RememberInstance(byZone)
+        return byZone
+    end
+    local hyjalNow = PlayerHyjalRaid and PlayerHyjalRaid()
+    if hyjalNow then
+        RememberInstance(hyjalNow)
+        return hyjalNow
+    end
     local wm = ns.WorldMap
     if wm and wm.PlayerBattlegroundMap and wm.PlayerBattlegroundMap() then
         return nil
@@ -1656,8 +2049,30 @@ CurrentDungeonID = function()
     if kind == "pvp" or kind == "arena" then
         return nil
     end
-    if id and GetArtEntry(id) then
-        return id
+    if id then
+        local mapped = INSTANCE_ALIAS[id] or id
+        if GetArtEntry(mapped) then
+            RememberInstance(mapped)
+            return mapped
+        end
+    end
+    local _, _, unitMap = PlayerWorldSample()
+    if unitMap then
+        local mapped = INSTANCE_ALIAS[unitMap] or unitMap
+        if mapped ~= unitMap or unitMap == 2981 or unitMap == 534 then
+            if GetArtEntry(mapped) then
+                return mapped
+            end
+        end
+    end
+    local byMap = DungeonIDByPlayerMap()
+    if byMap then
+        return byMap
+    end
+    local hidden = DungeonIDFromHiddenInstance()
+    if hidden then
+        RememberInstance(hidden)
+        return hidden
     end
     if not PlayerInsideInstance() then
         return nil
@@ -1666,14 +2081,89 @@ CurrentDungeonID = function()
     if byName then
         return byName
     end
+    if NormalizePlace(name) == "mounthyjal" and GetArtEntry(2981) then
+        return 2981
+    end
     if type(GetRealZoneText) == "function" then
         local ok, zone = pcall(GetRealZoneText)
         byName = ok and DungeonIDByName(zone) or nil
         if byName then
             return byName
         end
+        if ok and NormalizePlace(zone) == "mounthyjal" and GetArtEntry(2981) then
+            return 2981
+        end
+    end
+    if type(GetMinimapZoneText) == "function" then
+        local ok, zone = pcall(GetMinimapZoneText)
+        byName = ok and DungeonIDByName(zone) or nil
+        if byName then
+            return byName
+        end
+    end
+    if type(GetSubZoneText) == "function" then
+        local ok, zone = pcall(GetSubZoneText)
+        byName = ok and DungeonIDByName(zone) or nil
+        if byName then
+            return byName
+        end
+    end
+    hidden = DungeonIDFromHiddenInstance()
+    if hidden then
+        RememberInstance(hidden)
+        return hidden
     end
     return nil
+end
+
+local function ProbeValue(fn)
+    if type(fn) ~= "function" then
+        return "missing"
+    end
+    local ok, value = pcall(fn)
+    if not ok then
+        return "error"
+    end
+    if Safe.IsSecret(value) then
+        return "secret"
+    end
+    if value == nil then
+        return "nil"
+    end
+    return tostring(value)
+end
+
+local function SaveHyjalProbe(id)
+    local db = ns.GetDB and ns.GetDB()
+    if not db then
+        return
+    end
+    local mapID
+    if C_Map and C_Map.GetBestMapForUnit then
+        local ok, best = pcall(C_Map.GetBestMapForUnit, "player")
+        mapID = ok and best or nil
+    end
+    local x, y, unitMap = PlayerWorldSample()
+    db.hyjalProbe = {
+        area = ProbeValue(GetAreaText),
+        zone = ProbeValue(GetZoneText),
+        real = ProbeValue(GetRealZoneText),
+        sub = ProbeValue(GetSubZoneText),
+        mini = ProbeValue(GetMinimapZoneText),
+        banner = BannerPlace("ZoneTextString") or "nil",
+        art = GetArtEntry(2981) and true or false,
+        id = id or 0,
+        map = (mapID ~= nil and not Safe.IsSecret(mapID)) and tostring(mapID) or "nil",
+        unitMap = unitMap or 0,
+        x = x or 0,
+        y = y or 0,
+        missing = PlayerMapMissing() and true or false,
+        restricted = MapRestricted() and true or false,
+        lastX = lastOutdoor.x or 0,
+        lastY = lastOutdoor.y or 0,
+        lastZone = lastOutdoor.zone or "",
+        shown = hostFrame and hostFrame:IsShown() and true or false,
+    }
 end
 
 local function AutoOpenPlayerDungeon()
@@ -1681,18 +2171,18 @@ local function AutoOpenPlayerDungeon()
     if holdWorldMap then
         return
     end
-    if not (WorldMapFrame and WorldMapFrame:IsShown()) then
+    if InCombatLockdown and InCombatLockdown() then
+        return
+    end
+    if not (WorldMapFrame and (WorldMapFrame:IsShown() or WorldMapFrame:IsVisible())) then
         return
     end
     local db = ns.GetDB and ns.GetDB()
     if not (db and db.dungeon and db.dungeon.enabled ~= false) then
         return
     end
-    local wm = ns.WorldMap
-    if wm and wm.questFocus then
-        return
-    end
     local id = CurrentDungeonID()
+    SaveHyjalProbe(id)
     if not id then
         return
     end
@@ -1709,6 +2199,16 @@ local function QueueAutoOpen()
     autoOpenQueued = true
     if C_Timer and C_Timer.After then
         C_Timer.After(0.2, AutoOpenPlayerDungeon)
+        C_Timer.After(0.7, function()
+            if WorldMapFrame and WorldMapFrame:IsShown() and not (hostFrame and hostFrame:IsShown()) then
+                AutoOpenPlayerDungeon()
+            end
+        end)
+        C_Timer.After(1.2, function()
+            if WorldMapFrame and WorldMapFrame:IsShown() and not (hostFrame and hostFrame:IsShown()) then
+                AutoOpenPlayerDungeon()
+            end
+        end)
     else
         AutoOpenPlayerDungeon()
     end
@@ -1740,7 +2240,7 @@ local FLOOR_ALIASES = {
     ["blackrockspirestadium"] = "blackrockstadium",
 }
 
-local function NormalizePlace(name)
+NormalizePlace = function(name)
     name = Safe.String(name)
     if not name or name == "" then
         return nil
@@ -1748,6 +2248,216 @@ local function NormalizePlace(name)
     name = string_lower(name)
     name = name:gsub("[%s%'%’%-:]", "")
     return FLOOR_ALIASES[name] or name
+end
+
+-- Floor names that also appear outdoors. These only count while the player is inside.
+local GENERIC_FLOOR = {
+    graveyard = true,
+    library = true,
+    armory = true,
+    cathedral = true,
+    dininghall = true,
+    thecourtyard = true,
+    courtyard = true,
+    launchbay = true,
+    thewallwalk = true,
+    thegauntlet = true,
+    gauntlet = true,
+}
+
+-- Hyjal Summit areas that are not all listed on the floor art.
+local HYJAL_ZONE_NAMES = {
+    "Hyjal Summit",
+    "The Undergrove",
+    "Undergrove",
+    "Emerald Antechamber",
+    "Dreambound Pinnacle",
+    "Southern Peaks",
+    "Verdant Labyrinth",
+    "Rootspire",
+    "The Rootspire",
+    "Hyjal Caverns",
+    "Sunken Monolith",
+    "The Sunken Monolith",
+    "Burial Chamber",
+}
+
+local placeIndex
+
+local function RememberPlace(index, name, id, floorsOnly)
+    local key = NormalizePlace(name)
+    if not key or not id or not GetArtEntry(id) then
+        return
+    end
+    if floorsOnly and GENERIC_FLOOR[key] then
+        return
+    end
+    if index[key] and index[key] ~= id then
+        index[key] = false
+        return
+    end
+    if index[key] == nil then
+        index[key] = id
+    end
+end
+
+local function BuildPlaceIndex()
+    if placeIndex then
+        return
+    end
+    placeIndex = {}
+    local data = ns.DungeonData
+    if type(data) == "table" then
+        for id, meta in pairs(data) do
+            if type(meta) == "table" then
+                RememberPlace(placeIndex, meta.name, id, false)
+            end
+        end
+    end
+    for key, id in pairs(DUNGEON_NAME_ALIAS) do
+        RememberPlace(placeIndex, key, id, false)
+    end
+    local function AddFloors(source)
+        if type(source) ~= "table" then
+            return
+        end
+        for id, art in pairs(source) do
+            local names = type(art) == "table" and art.names
+            if type(names) == "table" then
+                for i = 1, #names do
+                    RememberPlace(placeIndex, names[i], id, true)
+                end
+            end
+        end
+    end
+    AddFloors(ns.FloorArtData)
+    AddFloors(ns.FanArtData)
+    for i = 1, #HYJAL_ZONE_NAMES do
+        RememberPlace(placeIndex, HYJAL_ZONE_NAMES[i], 2981, false)
+    end
+end
+
+local function LookupPlace(index, name)
+    local key = NormalizePlace(name)
+    if not key or key == "mounthyjal" then
+        return nil
+    end
+    local id = index[key]
+    if id then
+        return id
+    end
+    if key:sub(1, 3) == "the" and #key > 5 then
+        id = index[key:sub(4)]
+        if id then
+            return id
+        end
+    end
+    id = index["the" .. key]
+    if id then
+        return id
+    end
+    return nil
+end
+
+local function PlayerBestMap()
+    if not (C_Map and C_Map.GetBestMapForUnit) then
+        return nil
+    end
+    local ok, mapID = pcall(C_Map.GetBestMapForUnit, "player")
+    return ok and Safe.Number(mapID) or nil
+end
+
+local function MapPlaceName(mapID)
+    if not (mapID and C_Map and C_Map.GetMapInfo) then
+        return nil
+    end
+    local ok, info = pcall(C_Map.GetMapInfo, mapID)
+    if ok and type(info) == "table" and not Safe.IsSecret(info) then
+        return NormalizePlace(Safe.String(info.name))
+    end
+    return nil
+end
+
+local function PlayerOnOutdoorMap()
+    if PlayerInsideInstance() then
+        return false
+    end
+    local mapID = PlayerBestMap()
+    if not mapID then
+        return false
+    end
+    local geometry = ns.WorldMap and ns.WorldMap.Geometry
+    if geometry and geometry.IsZoneHost and geometry.IsZoneHost(mapID) then
+        return true
+    end
+    if geometry and geometry.IsContinentHost and geometry.IsContinentHost(mapID) then
+        return true
+    end
+    return mapID == 947 or mapID == 1414 or mapID == 1415 or mapID == 2482
+end
+
+local function ReadZoneName(fn)
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local ok, value = pcall(fn)
+    return ok and Safe.String(value) or nil
+end
+
+local function BannerZone(name)
+    local widget = name and _G[name]
+    if not (widget and widget.GetText) then
+        return nil
+    end
+    local ok, text = pcall(widget.GetText, widget)
+    return ok and Safe.String(text) or nil
+end
+
+-- Zone and floor names decide the dungeon map. Mount Hyjal stays outdoors.
+DungeonIDByZoneNames = function()
+    BuildPlaceIndex()
+    local texts = {
+        ReadZoneName(GetAreaText),
+        ReadZoneName(GetZoneText),
+        ReadZoneName(GetRealZoneText),
+        ReadZoneName(GetMinimapZoneText),
+        ReadZoneName(GetSubZoneText),
+        BannerZone("ZoneTextString"),
+        BannerZone("SubZoneTextString"),
+        BannerZone("MinimapZoneText"),
+    }
+    if GetInstanceInfo then
+        local ok, instName = pcall(GetInstanceInfo)
+        if ok then
+            texts[#texts + 1] = Safe.String(instName)
+        end
+    end
+    local outdoors = PlayerOnOutdoorMap()
+    local mapName = outdoors and MapPlaceName(PlayerBestMap()) or nil
+    for i = 1, #texts do
+        local text = texts[i]
+        local key = NormalizePlace(text)
+        if key and key ~= "mounthyjal" then
+            local id = LookupPlace(placeIndex, text)
+            if id then
+                local instanceName = ns.DungeonData and ns.DungeonData[id] and NormalizePlace(ns.DungeonData[id].name)
+                local aliasHit = DUNGEON_NAME_ALIAS[key] == id
+                local isInstanceName = aliasHit or key == instanceName or key == ("the" .. (instanceName or "")) or (instanceName and instanceName == ("the" .. key))
+                local hyjalFloor = id == 2981 and HYJAL_RAID_PLACE[key]
+                -- Outdoor Mount Hyjal can still report map 2482. Raid area names
+                -- and the Hyjal Summit zone name are the signs the player is inside.
+                if outdoors and not isInstanceName and not hyjalFloor then
+                    id = nil
+                elseif outdoors and mapName and mapName == key and not hyjalFloor then
+                    id = nil
+                end
+                if id and GetArtEntry(id) then
+                    return id
+                end
+            end
+        end
+    end
+    return nil
 end
 
 local function ReadText(fn)
@@ -1870,6 +2580,10 @@ local function PlayerDungeonFloor(instanceID)
     return 1
 end
 
+function Dungeon.PlayerInstanceID()
+    return CurrentDungeonID and CurrentDungeonID() or nil
+end
+
 function Dungeon.Open(instanceID, floor)
     local db = ns.GetDB().dungeon
     if db.enabled == false then
@@ -1890,6 +2604,11 @@ function Dungeon.Open(instanceID, floor)
     if not f then
         ns.Print("Open the World Map first to view Dungeon Maps.")
         return
+    end
+    local container = WorldMapFrame and WorldMapFrame.GetCanvasContainer and WorldMapFrame:GetCanvasContainer()
+    if container then
+        f:SetFrameStrata("HIGH")
+        f:SetFrameLevel((container:GetFrameLevel() or 1) + 80)
     end
     if not instanceID then
         instanceID = CurrentDungeonID()
@@ -1963,23 +2682,40 @@ end
 local mapWatch = CreateFrame("Frame")
 mapWatch:RegisterEvent("PLAYER_LOGIN")
 mapWatch:RegisterEvent("ADDON_LOADED")
+mapWatch:RegisterEvent("ZONE_CHANGED")
+mapWatch:RegisterEvent("ZONE_CHANGED_INDOORS")
 mapWatch:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 mapWatch:RegisterEvent("PLAYER_ENTERING_WORLD")
+mapWatch:RegisterEvent("PLAYER_REGEN_ENABLED")
+mapWatch:RegisterEvent("WORLD_MAP_OPEN")
 mapWatch:SetScript("OnEvent", function(_, event, name)
     if event == "ADDON_LOADED" and name ~= "Blizzard_WorldMap" and name ~= "XiusMaps" then
         return
     end
     if WorldMapFrame and not mapWatch.hooked then
         mapWatch.hooked = true
-        WorldMapFrame:HookScript("OnShow", function()
+        ns.AfterWorldMapShow(function()
             holdWorldMap = false
+            AutoOpenPlayerDungeon()
             QueueAutoOpen()
         end)
-        WorldMapFrame:HookScript("OnHide", function()
+        ns.AfterWorldMapHide(function()
             holdWorldMap = false
         end)
+        if WorldMapFrame:IsShown() then
+            QueueAutoOpen()
+        end
     end
-    if event == "ZONE_CHANGED_NEW_AREA" or event == "PLAYER_ENTERING_WORLD" then
+    if event == "WORLD_MAP_OPEN" then
+        holdWorldMap = false
+        AutoOpenPlayerDungeon()
+        QueueAutoOpen()
+        return
+    end
+    if event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED" or event == "ZONE_CHANGED_INDOORS" or event == "ZONE_CHANGED_NEW_AREA" or event == "PLAYER_REGEN_ENABLED" then
+        RememberOutdoor()
+    end
+    if event == "ZONE_CHANGED" or event == "ZONE_CHANGED_INDOORS" or event == "ZONE_CHANGED_NEW_AREA" or event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED" then
         if WorldMapFrame and WorldMapFrame:IsShown() then
             QueueAutoOpen()
         end

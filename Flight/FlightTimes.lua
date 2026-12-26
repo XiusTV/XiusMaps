@@ -1,6 +1,7 @@
 --[[
     Xius Maps — Flight — Flight Duration Estimates, Live Recording & In-Flight HUD
-    Learns real hop times into SavedVariables and shows countdown while on taxi.
+    Learns real hop times into SavedVariables, shows countdown while on taxi,
+    and keeps a Get Off button available when Blizzard hides the leave-flight control.
 ]]
 
 local addonName, ns = ...
@@ -20,6 +21,7 @@ local time = time
 local CreateFrame = CreateFrame
 local UIParent = UIParent
 local GameTooltip = GameTooltip
+local InCombatLockdown = InCombatLockdown
 
 local Safe = ns.Safe
 local Data = ns.Data
@@ -40,6 +42,8 @@ local state = {
     lastPreparedAt = 0,
     currentName = nil,
     hud = nil,
+    getOff = nil,
+    lastLeaveRefresh = 0,
 }
 
 local function ShortName(name)
@@ -259,6 +263,182 @@ local function ApplyHudPos()
     end
 end
 
+local function TaxiState()
+    if type(UnitOnTaxi) ~= "function" then
+        return nil
+    end
+    local ok, v = pcall(UnitOnTaxi, "player")
+    if not ok or Safe.IsSecret(v) then
+        return nil
+    end
+    return v and true or false
+end
+
+local function PlayerOnTaxi()
+    return TaxiState() == true
+end
+
+local function CanRequestEarlyLanding()
+    local taxi = TaxiState()
+    if taxi == false then
+        return false
+    end
+    if taxi ~= true and state.phase ~= "FLYING" then
+        return false
+    end
+    local hops = state.flight and Safe.Number(state.flight.hops)
+    if hops and hops > 1 then
+        return true
+    end
+    if type(CanExitVehicle) == "function" then
+        local ok, can = pcall(CanExitVehicle)
+        if ok and not Safe.IsSecret(can) then
+            return can and true or false
+        end
+    end
+    return taxi == true or state.phase == "FLYING"
+end
+
+local function BlizzardLeaveButtonShown()
+    local btn = MainMenuBarVehicleLeaveButton
+    if not btn or type(btn.IsShown) ~= "function" then
+        return false
+    end
+    local ok, shown = pcall(btn.IsShown, btn)
+    return ok and not Safe.IsSecret(shown) and shown and true or false
+end
+
+local function RefreshBlizzardLeaveButton()
+    if InCombatLockdown and InCombatLockdown() then
+        return
+    end
+    local btn = MainMenuBarVehicleLeaveButton
+    if not btn or type(btn.Update) ~= "function" then
+        return
+    end
+    pcall(btn.Update, btn)
+end
+
+local function ApplyGetOffPos()
+    local btn = state.getOff
+    if not btn then
+        return
+    end
+    btn:ClearAllPoints()
+    local pos = ns.flightDB and ns.flightDB.getOffPos
+    if type(pos) == "table" and pos[1] and pos[3] and pos[4] then
+        btn:SetPoint(pos[1], UIParent, pos[2] or pos[1], pos[3], pos[4])
+        return
+    end
+    local hud = state.hud
+    if hud and hud:IsShown() then
+        btn:SetPoint("TOP", hud, "BOTTOM", 0, -6)
+    else
+        btn:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, 154)
+    end
+end
+
+local function HideGetOffButton()
+    local btn = state.getOff
+    if btn then
+        btn:Hide()
+    end
+end
+
+local function EnsureGetOffButton()
+    if state.getOff then
+        return state.getOff
+    end
+    local btn = CreateFrame("Button", "XiusMapsFlightGetOff", UIParent, "UIPanelButtonTemplate")
+    btn:SetSize(96, 24)
+    btn:SetFrameStrata("HIGH")
+    btn:SetFrameLevel(90)
+    btn:SetClampedToScreen(true)
+    btn:SetMovable(true)
+    btn:RegisterForDrag("LeftButton")
+    btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    btn:SetText("Get Off")
+    btn:SetScript("OnDragStart", function(self)
+        self:StartMoving()
+    end)
+    btn:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        local db = ns.flightDB or (ns.InitDB() and ns.flightDB)
+        local ok, p, _, rp, x, y = pcall(self.GetPoint, self, 1)
+        p = ok and Safe.String(p) or nil
+        rp = ok and Safe.String(rp) or nil
+        x = ok and Safe.Number(x) or nil
+        y = ok and Safe.Number(y) or nil
+        if p and x and y then
+            db.getOffPos = { p, rp or p, math_floor(x + 0.5), math_floor(y + 0.5) }
+        end
+    end)
+    btn:SetScript("OnClick", function(self, button)
+        if button == "RightButton" then
+            local db = ns.flightDB or (ns.InitDB() and ns.flightDB)
+            db.getOffPos = nil
+            ApplyGetOffPos()
+            return
+        end
+        if type(TaxiRequestEarlyLanding) ~= "function" then
+            return
+        end
+        TaxiRequestEarlyLanding()
+        if state.flight then
+            state.flight.earlyLanding = true
+            PersistActive(state.flight)
+        end
+        self:SetText("Landing...")
+        self:Disable()
+    end)
+    btn:SetScript("OnEnter", function(self)
+        local pal = Theme.GetPalette()
+        GameTooltip:SetOwner(self, "ANCHOR_TOP", 0, 6)
+        GameTooltip:SetText("Get Off at Next Stop", pal.gold[1], pal.gold[2], pal.gold[3])
+        GameTooltip:AddLine("Leave this flight at the next flight master.", pal.ink[1], pal.ink[2], pal.ink[3])
+        GameTooltip:AddLine("Drag to move  |  Right-click resets position", pal.blue[1], pal.blue[2], pal.blue[3])
+        GameTooltip:Show()
+    end)
+    btn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    btn:Hide()
+    state.getOff = btn
+    ApplyGetOffPos()
+    return btn
+end
+
+local function UpdateGetOffButton(now)
+    now = now or GetTime()
+    if state.phase ~= "FLYING" or TaxiState() == false then
+        HideGetOffButton()
+        return
+    end
+    if (now - (state.lastLeaveRefresh or 0)) >= 1.0 then
+        state.lastLeaveRefresh = now
+        RefreshBlizzardLeaveButton()
+    end
+    if BlizzardLeaveButtonShown() or not CanRequestEarlyLanding() then
+        HideGetOffButton()
+        return
+    end
+    local btn = EnsureGetOffButton()
+    local requested = state.flight and state.flight.earlyLanding
+    if requested then
+        btn:SetText("Landing...")
+        btn:Disable()
+    else
+        btn:SetText("Get Off")
+        btn:Enable()
+    end
+    if not (ns.flightDB and ns.flightDB.getOffPos) then
+        ApplyGetOffPos()
+    end
+    if not btn:IsShown() then
+        btn:Show()
+    end
+end
+
 local function EnsureHud()
     if state.hud then
         return state.hud
@@ -427,6 +607,7 @@ local function FinishFlight(save)
     state.phase = "IDLE"
     state.flight = nil
     state.fadeTarget = 0
+    HideGetOffButton()
 end
 
 local function OnDriver(_, elapsed)
@@ -438,11 +619,7 @@ local function OnDriver(_, elapsed)
     if state.phase == "PENDING" and f then
         if (now - (state.lastTaxiPoll or 0)) >= 0.10 then
             state.lastTaxiPoll = now
-            local onTaxi = false
-            if type(UnitOnTaxi) == "function" then
-                local ok, v = pcall(UnitOnTaxi, "player")
-                onTaxi = ok and not Safe.IsSecret(v) and v and true or false
-            end
+            local onTaxi = PlayerOnTaxi()
             if onTaxi then
                 state.phase = "FLYING"
                 f.startTime = now
@@ -453,33 +630,33 @@ local function OnDriver(_, elapsed)
                     state.hud:Show()
                     state.fadeTarget = 1
                 end
+                UpdateGetOffButton(now)
             elseif now - (f.requestedAt or now) > PENDING_TIMEOUT then
                 state.phase = "IDLE"
                 state.flight = nil
                 state.fadeTarget = 0
+                HideGetOffButton()
             end
         end
     elseif state.phase == "FLYING" and f then
         local onTaxi = true
         if (now - (state.lastHudTick or 0)) >= 0.10 then
             state.lastHudTick = now
-            if type(UnitOnTaxi) == "function" then
-                local ok, v = pcall(UnitOnTaxi, "player")
-                if ok and not Safe.IsSecret(v) then
-                    onTaxi = v and true or false
-                end
-            end
-            if not onTaxi then
+            onTaxi = TaxiState()
+            if onTaxi == false then
                 FinishFlight(true)
-            elseif not db or db.showFlightTimer ~= false then
-                EnsureHud()
-                if not state.hud:IsShown() then
-                    state.hud:Show()
-                end
-                state.fadeTarget = 1
-                UpdateHudVisuals(now)
             else
-                state.fadeTarget = 0
+                if not db or db.showFlightTimer ~= false then
+                    EnsureHud()
+                    if not state.hud:IsShown() then
+                        state.hud:Show()
+                    end
+                    state.fadeTarget = 1
+                    UpdateHudVisuals(now)
+                else
+                    state.fadeTarget = 0
+                end
+                UpdateGetOffButton(now)
             end
         end
     end
@@ -648,15 +825,28 @@ local function RestoreAfterReload()
     end
     local saved = ns.flightDB and ns.flightDB.activeFlight
     if type(saved) ~= "table" then
+        FT.PrepareFlight({
+            fromName = state.currentName,
+            toName = "Destination",
+        })
         return
     end
     local startEpoch = Safe.Number(saved.startEpoch)
     if not startEpoch then
+        FT.PrepareFlight({
+            fromName = Safe.String(saved.fromName) or state.currentName,
+            toName = Safe.String(saved.toName) or "Destination",
+            hops = Safe.Number(saved.hops),
+        })
         return
     end
     local elapsed = math_max(0, time() - startEpoch)
     if elapsed > 1800 then
         PersistActive(nil)
+        FT.PrepareFlight({
+            fromName = state.currentName,
+            toName = "Destination",
+        })
         return
     end
     state.flight = {
@@ -677,12 +867,15 @@ local function RestoreAfterReload()
         state.hud:Show()
         state.fadeTarget = 1
     end
+    UpdateGetOffButton(GetTime())
     driver:SetScript("OnUpdate", OnDriver)
 end
 
 function FT.Init()
     local ev = CreateFrame("Frame")
     ev:RegisterEvent("PLAYER_CONTROL_LOST")
+    ev:RegisterEvent("PLAYER_CONTROL_GAINED")
+    ev:RegisterEvent("PLAYER_REGEN_ENABLED")
     ev:SetScript("OnEvent", function(_, event)
         if event == "PLAYER_CONTROL_LOST" then
             if state.phase == "IDLE" and C_Timer and C_Timer.After then
@@ -690,18 +883,24 @@ function FT.Init()
                     if state.phase ~= "IDLE" then
                         return
                     end
-                    local onTaxi = false
-                    if type(UnitOnTaxi) == "function" then
-                        local ok, v = pcall(UnitOnTaxi, "player")
-                        onTaxi = ok and not Safe.IsSecret(v) and v and true or false
-                    end
-                    if onTaxi then
+                    if PlayerOnTaxi() then
                         FT.PrepareFlight({
                             fromName = state.currentName,
                             toName = "Destination",
                         })
                     end
                 end)
+            end
+        elseif event == "PLAYER_CONTROL_GAINED" then
+            if state.phase == "FLYING" and TaxiState() == false then
+                FinishFlight(true)
+            else
+                UpdateGetOffButton(GetTime())
+            end
+        elseif event == "PLAYER_REGEN_ENABLED" then
+            if state.phase == "FLYING" then
+                state.lastLeaveRefresh = 0
+                UpdateGetOffButton(GetTime())
             end
         end
     end)

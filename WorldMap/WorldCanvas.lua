@@ -19,6 +19,7 @@ local table_remove = table.remove
 local CreateFrame = CreateFrame
 local GetTime = GetTime
 local hooksecurefunc = hooksecurefunc
+local securecallfunction = securecallfunction
 local string_format = string.format
 
 local Safe = ns.Safe
@@ -264,6 +265,22 @@ local function FogZonesForHost(host)
     return zones
 end
 
+local function ReleaseFogMasks(tex)
+    if not tex then
+        return
+    end
+    if tex.RemoveMaskTexture then
+        if tex._mask then
+            pcall(tex.RemoveMaskTexture, tex, tex._mask)
+        end
+        if tex._landMask then
+            pcall(tex.RemoveMaskTexture, tex, tex._landMask)
+        end
+    end
+    tex._mask = nil
+    tex._landMask = nil
+end
+
 local function HideFogLayer(layer)
     if not layer then
         return
@@ -271,10 +288,14 @@ local function HideFogLayer(layer)
     if layer.fogPool then
         for i = 1, #layer.fogPool do
             local tex = layer.fogPool[i]
-            if tex._mask and tex.RemoveMaskTexture then
-                pcall(tex.RemoveMaskTexture, tex, tex._mask)
-            end
-            tex._mask = nil
+            ReleaseFogMasks(tex)
+            tex:Hide()
+        end
+    end
+    if layer.revealPool then
+        for i = 1, #layer.revealPool do
+            local tex = layer.revealPool[i]
+            ReleaseFogMasks(tex)
             tex:Hide()
         end
     end
@@ -306,9 +327,10 @@ local function EnsureFogLayer(self, host)
     end
     layer = CreateFrame("Frame", nil, parent)
     layer:SetAllPoints(parent)
-    layer:SetFrameLevel(parent:GetFrameLevel() + 7)
+    layer:SetFrameLevel(parent:GetFrameLevel() + 6)
     layer.fogPool = {}
     layer.fogMasks = {}
+    layer.revealPool = {}
     layer:Hide()
     self.fogHosts[host] = layer
     return layer
@@ -320,8 +342,29 @@ local function UseFogLayer(self, layer)
     self.fogMasks = layer.fogMasks
     self.fogPoolUsed = 0
     self.fogMaskUsed = 0
-    self.revealPool = self.revealPool or {}
+    self.revealPool = layer.revealPool or {}
+    layer.revealPool = self.revealPool
     self.revealPoolUsed = 0
+end
+
+local FOG = {
+    root = "Interface\\AddOns\\XiusMaps\\Textures\\FogMasks\\",
+    r = 0.03,
+    g = 0.045,
+    b = 0.06,
+    a = 0.64,
+    zoneW = 1002,
+    zoneH = 668,
+    contSize = 2048,
+}
+
+local function FogMaskFile(file)
+    -- Game overlay files are parchment art. The fog mask is only their alpha,
+    -- saved beside the addon, so unexplored land keeps a soft shape and no paper.
+    if type(file) == "number" then
+        return FOG.root .. file .. ".png"
+    end
+    return file
 end
 
 local function PlaceFogMask(mask, parent, u0, v0, u1, v1, cw, ch, pw, ph)
@@ -347,10 +390,37 @@ local function SyncFogMasks(layer)
     for i = 1, #layer.fogPool do
         local tex = layer.fogPool[i]
         local mask = tex and tex._mask
-        if mask and tex:IsShown() and tex.RemoveMaskTexture and tex.AddMaskTexture then
-            pcall(tex.RemoveMaskTexture, tex, mask)
-            tex:AddMaskTexture(mask)
-            tex._mask = mask
+        local landMask = tex and tex._landMask
+        if tex and tex:IsShown() and tex.RemoveMaskTexture and tex.AddMaskTexture then
+            if mask then
+                pcall(tex.RemoveMaskTexture, tex, mask)
+                tex:AddMaskTexture(mask)
+                tex._mask = mask
+            end
+            if landMask then
+                pcall(tex.RemoveMaskTexture, tex, landMask)
+                tex:AddMaskTexture(landMask)
+                tex._landMask = landMask
+            end
+        end
+    end
+    if layer.revealPool then
+        for i = 1, #layer.revealPool do
+            local tex = layer.revealPool[i]
+            local mask = tex and tex._mask
+            local landMask = tex and tex._landMask
+            if tex and tex:IsShown() and tex.RemoveMaskTexture and tex.AddMaskTexture then
+                if mask then
+                    pcall(tex.RemoveMaskTexture, tex, mask)
+                    tex:AddMaskTexture(mask)
+                    tex._mask = mask
+                end
+                if landMask then
+                    pcall(tex.RemoveMaskTexture, tex, landMask)
+                    tex:AddMaskTexture(landMask)
+                    tex._landMask = landMask
+                end
+            end
         end
     end
 end
@@ -362,17 +432,35 @@ local function RepositionFogLayer(layer, cw, ch, force)
     if not force and layer._fogCW == cw and layer._fogCH == ch then
         return
     end
-    for i = 1, #(layer.fogPool or {}) do
-        local tex = layer.fogPool[i]
-        if tex._u0 then
-            tex:ClearAllPoints()
-            tex:SetPoint("TOPLEFT", layer, "TOPLEFT", tex._u0 * cw, -tex._v0 * ch)
-            tex:SetPoint("BOTTOMRIGHT", layer, "TOPLEFT", tex._u1 * cw, -tex._v1 * ch)
-            local mask = tex._mask
-            if mask and mask._u0 then
-                mask:ClearAllPoints()
-                mask:SetPoint("TOPLEFT", layer, "TOPLEFT", mask._u0 * cw, -mask._v0 * ch)
-                mask:SetPoint("BOTTOMRIGHT", layer, "TOPLEFT", mask._u1 * cw, -mask._v1 * ch)
+    if layer.fogPool then
+        for i = 1, #layer.fogPool do
+            local tex = layer.fogPool[i]
+            if tex._u0 then
+                tex:ClearAllPoints()
+                tex:SetPoint("TOPLEFT", layer, "TOPLEFT", tex._u0 * cw, -tex._v0 * ch)
+                tex:SetPoint("BOTTOMRIGHT", layer, "TOPLEFT", tex._u1 * cw, -tex._v1 * ch)
+                local mask = tex._mask
+                if mask and mask._u0 then
+                    mask:ClearAllPoints()
+                    mask:SetPoint("TOPLEFT", layer, "TOPLEFT", mask._u0 * cw, -mask._v0 * ch)
+                    mask:SetPoint("BOTTOMRIGHT", layer, "TOPLEFT", mask._u1 * cw, -mask._v1 * ch)
+                end
+            end
+        end
+    end
+    if layer.revealPool then
+        for i = 1, #layer.revealPool do
+            local tex = layer.revealPool[i]
+            if tex._u0 then
+                tex:ClearAllPoints()
+                tex:SetPoint("TOPLEFT", layer, "TOPLEFT", tex._u0 * cw, -tex._v0 * ch)
+                tex:SetPoint("BOTTOMRIGHT", layer, "TOPLEFT", tex._u1 * cw, -tex._v1 * ch)
+                local mask = tex._mask
+                if mask and mask._u0 then
+                    mask:ClearAllPoints()
+                    mask:SetPoint("TOPLEFT", layer, "TOPLEFT", mask._u0 * cw, -mask._v0 * ch)
+                    mask:SetPoint("BOTTOMRIGHT", layer, "TOPLEFT", mask._u1 * cw, -mask._v1 * ch)
+                end
             end
         end
     end
@@ -413,10 +501,7 @@ local function AcquireFogTex(self, pool, layer)
         tex = self.fogFrame:CreateTexture(nil, layer)
         list[used] = tex
     end
-    if tex._mask and tex.RemoveMaskTexture then
-        pcall(tex.RemoveMaskTexture, tex, tex._mask)
-    end
-    tex._mask = nil
+    ReleaseFogMasks(tex)
     return tex
 end
 
@@ -605,7 +690,7 @@ local function ExploredLookup(zoneID)
             local y = Safe.Number(info.offsetY)
             if w and h and x and y then
                 keys[w .. ":" .. h .. ":" .. x .. ":" .. y] = true
-                at[#at + 1] = { x, y }
+                at[#at + 1] = { x, y, w, h }
             end
             local ids = info.fileDataIDs
             if type(ids) == "table" then
@@ -618,8 +703,14 @@ local function ExploredLookup(zoneID)
             end
         end
     end
-    fogLookup[zoneID] = { files = files, keys = keys, at = at }
+    fogLookup[zoneID] = { files = files, keys = keys, at = at, infos = infos }
     return files, keys, at
+end
+
+local function ExploredInfos(zoneID)
+    ExploredLookup(zoneID)
+    local cached = fogLookup[zoneID]
+    return cached and cached.infos or nil
 end
 
 local function PieceExplored(piece, files, keys, at)
@@ -630,9 +721,12 @@ local function PieceExplored(piece, files, keys, at)
     if keys[width .. ":" .. height .. ":" .. ox .. ":" .. oy] then
         return true
     end
+    local cx = ox + width * 0.5
+    local cy = oy + height * 0.5
     for i = 1, #at do
         local spot = at[i]
-        if math.abs(spot[1] - ox) <= 8 and math.abs(spot[2] - oy) <= 8 then
+        if (math.abs(spot[1] - ox) <= 8 and math.abs(spot[2] - oy) <= 8)
+            or (spot[3] and spot[4] and spot[3] > 0 and spot[4] > 0 and cx >= spot[1] and cx <= (spot[1] + spot[3]) and cy >= spot[2] and cy <= (spot[2] + spot[4])) then
             return true
         end
     end
@@ -720,9 +814,17 @@ local EXTERIOR_FOG_REGIONS = {
     { cont = 1, adj = 1445, u0 = 0.65, v0 = 0.55, u1 = 0.80, v1 = 0.72 }, -- Zephras Isle
 }
 
+local function AttachLandMask(self, tex, mapIndex)
+    local landMask = mapIndex ~= nil and self.landMasks and self.landMasks[mapIndex]
+    if landMask and tex.AddMaskTexture then
+        pcall(tex.AddMaskTexture, tex, landMask)
+        tex._landMask = landMask
+    end
+end
+
 local function DrawLandMaskedVeil(self, mapIndex, u0, v0, u1, v1, cw, ch, alpha)
     local tex = AcquireFogTex(self, "fogPool", "ARTWORK")
-    tex:SetColorTexture(0.025, 0.03, 0.04, alpha or 0.78)
+    tex:SetColorTexture(FOG.r, FOG.g, FOG.b, alpha or FOG.a)
     tex:SetVertexColor(1, 1, 1)
     tex:SetAlpha(1)
     PlaceHostRect(tex, self.fogFrame, u0, v0, u1, v1, cw, ch)
@@ -735,11 +837,163 @@ local function DrawLandMaskedVeil(self, mapIndex, u0, v0, u1, v1, cw, ch, alpha)
     tex:Show()
 end
 
+local function DrawZoneUnionFog(self, zoneID, mapIndex, zl, zt, zr, zb, cw, ch)
+    if not (ns.FogArtByMap and ns.FogArtByMap[zoneID]) then
+        return false
+    end
+    local tex = AcquireFogTex(self, "fogPool", "ARTWORK")
+    local mask = AcquireMask(self)
+    mask:SetTexture(FOG.root .. "zone_" .. zoneID .. ".png", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    PlaceFogMask(mask, self.fogFrame, zl, zt, zr, zb, cw, ch, FOG.zoneW, FOG.zoneH)
+    tex:SetColorTexture(FOG.r, FOG.g, FOG.b, FOG.a)
+    tex:SetVertexColor(1, 1, 1)
+    tex:SetAlpha(1)
+    PlaceHostRect(tex, self.fogFrame, zl, zt, zr, zb, cw, ch)
+    tex._u0, tex._v0, tex._u1, tex._v1 = zl, zt, zr, zb
+    if tex.AddMaskTexture then
+        tex:AddMaskTexture(mask)
+        tex._mask = mask
+    end
+    AttachLandMask(self, tex, mapIndex)
+    tex:Show()
+    return true
+end
+
+local function DrawRevealTile(self, file, u0, v0, u1, v1, cw, ch, pw, ph, mapIndex)
+    if not self.tileCache then
+        return
+    end
+    for _, land in pairs(self.tileCache) do
+        if land:IsShown() and land._path and land._u0 and land._u1 > u0 and land._u0 < u1 and land._v1 > v0 and land._v0 < v1 then
+            self.revealPoolUsed = (self.revealPoolUsed or 0) + 1
+            local tex = self.revealPool[self.revealPoolUsed]
+            if not tex then
+                tex = self.fogFrame:CreateTexture(nil, "OVERLAY")
+                self.revealPool[self.revealPoolUsed] = tex
+            end
+            ReleaseFogMasks(tex)
+            tex:SetTexture(land._path, "CLAMP", "CLAMP", "TRILINEAR")
+            tex:SetTexCoord(0, land._tcR or 1, 0, land._tcB or 1)
+            tex:SetVertexColor(1, 1, 1)
+            tex:SetAlpha(1)
+            PlaceHostRect(tex, self.fogFrame, land._u0, land._v0, land._u1, land._v1, cw, ch)
+            tex._u0, tex._v0, tex._u1, tex._v1 = land._u0, land._v0, land._u1, land._v1
+            local mask = AcquireMask(self)
+            mask:SetTexture(FogMaskFile(file), "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+            PlaceFogMask(mask, self.fogFrame, u0, v0, u1, v1, cw, ch, pw, ph)
+            if tex.AddMaskTexture then
+                tex:AddMaskTexture(mask)
+                tex._mask = mask
+            end
+            AttachLandMask(self, tex, mapIndex)
+            if tex.SetDrawLayer then
+                tex:SetDrawLayer("OVERLAY", LOD_SUBLEVEL[land._lvl] or 0)
+            end
+            tex:Show()
+        end
+    end
+end
+
+local function DrawExploredReveals(self, zoneID, host, cw, ch, mapIndex)
+    local infos = ExploredInfos(zoneID)
+    local zl, zt, zr, zb = ZoneOnHost(zoneID, host)
+    if type(infos) ~= "table" or not zl then
+        return
+    end
+    local layerW, layerH, tileW, tileH = ZoneArt(zoneID)
+    for i = 1, #infos do
+        local info = infos[i]
+        if type(info) == "table" then
+            local width = Safe.Number(info.textureWidth)
+            local height = Safe.Number(info.textureHeight)
+            local ox = Safe.Number(info.offsetX)
+            local oy = Safe.Number(info.offsetY)
+            local ids = info.fileDataIDs
+            if width and height and ox and oy and type(ids) == "table" then
+                local cols = math.max(1, math.ceil(width / tileW))
+                local rows = math.max(1, math.ceil(height / tileH))
+                for row = 0, rows - 1 do
+                    for col = 0, cols - 1 do
+                        local file = Safe.Number(ids[row * cols + col + 1]) or ids[row * cols + col + 1]
+                        if file then
+                            local pw = (col < cols - 1) and tileW or (width - col * tileW)
+                            local ph = (row < rows - 1) and tileH or (height - row * tileH)
+                            if pw > 0 and ph > 0 then
+                                local px = ox + col * tileW
+                                local py = oy + row * tileH
+                                local u0 = zl + (px / layerW) * (zr - zl)
+                                local v0 = zt + (py / layerH) * (zb - zt)
+                                local u1 = zl + ((px + pw) / layerW) * (zr - zl)
+                                local v1 = zt + ((py + ph) / layerH) * (zb - zt)
+                                DrawRevealTile(self, file, u0, v0, u1, v1, cw, ch, pw, ph, mapIndex)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function DrawCatalogFogTile(self, file, u0, v0, u1, v1, cw, ch, pw, ph, mapIndex)
+    local tex = AcquireFogTex(self, "fogPool", "ARTWORK")
+    local mask = AcquireMask(self)
+    mask:SetTexture(FogMaskFile(file), "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    PlaceFogMask(mask, self.fogFrame, u0, v0, u1, v1, cw, ch, pw, ph)
+    tex:SetColorTexture(FOG.r, FOG.g, FOG.b, FOG.a)
+    tex:SetVertexColor(1, 1, 1)
+    tex:SetAlpha(1)
+    PlaceHostRect(tex, self.fogFrame, u0, v0, u1, v1, cw, ch)
+    tex._u0, tex._v0, tex._u1, tex._v1 = u0, v0, u1, v1
+    if tex.AddMaskTexture then
+        tex:AddMaskTexture(mask)
+        tex._mask = mask
+    end
+    AttachLandMask(self, tex, mapIndex)
+    tex:Show()
+end
+
+local function DrawContinentUnionFog(self, contMap, mapIndex, host, cw, ch)
+    local zl, zt, zr, zb = ZoneOnHost(contMap, host)
+    if not zl then
+        return false
+    end
+    local tex = AcquireFogTex(self, "fogPool", "ARTWORK")
+    local mask = AcquireMask(self)
+    mask:SetTexture(FOG.root .. "continent_" .. contMap .. ".png", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    PlaceFogMask(mask, self.fogFrame, zl, zt, zr, zb, cw, ch, FOG.contSize, FOG.contSize)
+    tex:SetColorTexture(FOG.r, FOG.g, FOG.b, FOG.a)
+    tex:SetVertexColor(1, 1, 1)
+    tex:SetAlpha(1)
+    PlaceHostRect(tex, self.fogFrame, zl, zt, zr, zb, cw, ch)
+    tex._u0, tex._v0, tex._u1, tex._v1 = zl, zt, zr, zb
+    if tex.AddMaskTexture then
+        tex:AddMaskTexture(mask)
+        tex._mask = mask
+    end
+    AttachLandMask(self, tex, mapIndex)
+    tex:Show()
+    return true
+end
+
 local function DrawCatalogFog(self, host, cw, ch)
     local zones = FogZonesForHost(host)
-    -- Check whether each continent has ANY explored sub-zone at all.
-    local contHasExplored = { [0] = false, [1] = false }
-    local zoneExploredCount = {}
+    -- Reuse scratch tables inside FOG to avoid per-rebuild allocations.
+    local contHasExplored = FOG._contHasExplored
+    if not contHasExplored then
+        contHasExplored = { [0] = false, [1] = false }
+        FOG._contHasExplored = contHasExplored
+    else
+        contHasExplored[0] = false
+        contHasExplored[1] = false
+    end
+    local zoneExploredCount = FOG._zoneExploredCount
+    if not zoneExploredCount then
+        zoneExploredCount = {}
+        FOG._zoneExploredCount = zoneExploredCount
+    else
+        wipe(zoneExploredCount)
+    end
     for i = 1, #zones do
         local zoneID = zones[i]
         local _, _, at = ExploredLookup(zoneID)
@@ -753,10 +1007,64 @@ local function DrawCatalogFog(self, host, cw, ch)
         end
     end
 
-    -- If an entire continent is 100% unexplored, draw one clean coastline-masked veil over it.
-    local fullContinentFogged = { [0] = false, [1] = false }
+    -- One continent mask keeps neighboring zone fog at the same darkness.
+    -- Explored shapes are painted back over that fog.
+    local fullContinentFogged = FOG._fullContinentFogged
+    if not fullContinentFogged then
+        fullContinentFogged = { [0] = false, [1] = false }
+        FOG._fullContinentFogged = fullContinentFogged
+    else
+        fullContinentFogged[0] = false
+        fullContinentFogged[1] = false
+    end
+    local continentUnion = FOG._continentUnion
+    if not continentUnion then
+        continentUnion = { [0] = false, [1] = false }
+        FOG._continentUnion = continentUnion
+    else
+        continentUnion[0] = false
+        continentUnion[1] = false
+    end
     for mapIndex = 0, 1 do
-        if not contHasExplored[mapIndex] and self.landMasks and self.landMasks[mapIndex] then
+        local contMap = Geometry.ContinentMapIDFor(mapIndex)
+        local anyUnexplored = false
+        for i = 1, #zones do
+            local zoneID = zones[i]
+            if Geometry.ContinentIndexForHost(zoneID) == mapIndex then
+                local pieces = FogPiecesForZone(zoneID)
+                if type(pieces) == "table" then
+                    local files, keys, at = ExploredLookup(zoneID)
+                    for p = 1, #pieces do
+                        if not PieceExplored(pieces[p], files, keys, at) then
+                            anyUnexplored = true
+                            break
+                        end
+                    end
+                elseif (zoneExploredCount[zoneID] or 0) == 0 then
+                    anyUnexplored = true
+                end
+            end
+            if anyUnexplored then
+                break
+            end
+        end
+        if anyUnexplored and contMap and DrawContinentUnionFog(self, contMap, mapIndex, host, cw, ch) then
+            continentUnion[mapIndex] = true
+            fullContinentFogged[mapIndex] = true
+            if host == self.host then
+                for i = 1, #zones do
+                    local zoneID = zones[i]
+                    if Geometry.ContinentIndexForHost(zoneID) == mapIndex and (zoneExploredCount[zoneID] or 0) > 0 then
+                        DrawExploredReveals(self, zoneID, host, cw, ch, mapIndex)
+                    end
+                end
+            end
+        end
+    end
+
+    -- If an entire continent is 100% unexplored, draw one clean coastline-masked veil over it.
+    for mapIndex = 0, 1 do
+        if not continentUnion[mapIndex] and not contHasExplored[mapIndex] and self.landMasks and self.landMasks[mapIndex] then
             local places = Geometry.GetLandPlaces(mapIndex, host)
             local lc = Data.LAND_CANVASES and Data.LAND_CANVASES[mapIndex]
             local place = places and places[3]
@@ -766,7 +1074,7 @@ local function DrawCatalogFog(self, host, cw, ch)
                 local v0 = place.v0
                 local u1 = u0 + lod.width * place.du
                 local v1 = v0 + lod.height * place.dv
-                DrawLandMaskedVeil(self, mapIndex, u0, v0, u1, v1, cw, ch, 0.78)
+                DrawLandMaskedVeil(self, mapIndex, u0, v0, u1, v1, cw, ch, FOG.a)
                 fullContinentFogged[mapIndex] = true
             end
         end
@@ -775,13 +1083,13 @@ local function DrawCatalogFog(self, host, cw, ch)
     -- Cover exterior un-zoned regions on partially-explored continents when their adjacent zone is unexplored.
     for i = 1, #EXTERIOR_FOG_REGIONS do
         local reg = EXTERIOR_FOG_REGIONS[i]
-        if not fullContinentFogged[reg.cont] and (zoneExploredCount[reg.adj] or 0) == 0 then
+        if not continentUnion[reg.cont] and not fullContinentFogged[reg.cont] and (zoneExploredCount[reg.adj] or 0) == 0 then
             local contMap = Geometry.ContinentMapIDFor(reg.cont)
             if contMap then
                 local u0, v0 = Geometry.Convert(contMap, host, reg.u0, reg.v0)
                 local u1, v1 = Geometry.Convert(contMap, host, reg.u1, reg.v1)
                 if u0 and v0 and u1 and v1 then
-                    DrawLandMaskedVeil(self, reg.cont, math.min(u0, u1), math.min(v0, v1), math.max(u0, u1), math.max(v0, v1), cw, ch, 0.76)
+                    DrawLandMaskedVeil(self, reg.cont, math.min(u0, u1), math.min(v0, v1), math.max(u0, u1), math.max(v0, v1), cw, ch, FOG.a)
                 end
             end
         end
@@ -790,16 +1098,26 @@ local function DrawCatalogFog(self, host, cw, ch)
     for i = 1, #zones do
         local zoneID = zones[i]
         local ci = Geometry.ContinentIndexForHost(zoneID)
-        if not (ci and fullContinentFogged[ci]) then
+        if not (ci and (fullContinentFogged[ci] or continentUnion[ci])) then
             local pieces = FogPiecesForZone(zoneID)
             local zl, zt, zr, zb = ZoneOnHost(zoneID, host)
             if type(pieces) == "table" and zl then
                 local layerW, layerH, tileW, tileH = ZoneArt(zoneID)
                 local files, keys, at = ExploredLookup(zoneID)
-                local zeroExplored = ((zoneExploredCount[zoneID] or 0) == 0)
-                if zeroExplored and (ci == 0 or ci == 1) then
-                    -- Completely unexplored zone: veil the full zone footprint clipped to coastline.
-                    DrawLandMaskedVeil(self, ci, zl, zt, zr, zb, cw, ch, 0.76)
+                local anyUnexplored, anyExplored = false, false
+                for p = 1, #pieces do
+                    if PieceExplored(pieces[p], files, keys, at) then
+                        anyExplored = true
+                    else
+                        anyUnexplored = true
+                    end
+                end
+                -- One zone mask keeps overlapping pieces at the same darkness.
+                -- Explored shapes are painted back over that fog.
+                if anyUnexplored and DrawZoneUnionFog(self, zoneID, ci, zl, zt, zr, zb, cw, ch) then
+                    if anyExplored and host == self.host then
+                        DrawExploredReveals(self, zoneID, host, cw, ch, ci)
+                    end
                 else
                     for p = 1, #pieces do
                         local piece = pieces[p]
@@ -821,20 +1139,7 @@ local function DrawCatalogFog(self, host, cw, ch)
                                             local v0 = zt + (py / layerH) * (zb - zt)
                                             local u1 = zl + ((px + pw) / layerW) * (zr - zl)
                                             local v1 = zt + ((py + ph) / layerH) * (zb - zt)
-                                            local tex = AcquireFogTex(self, "fogPool", "ARTWORK")
-                                            local mask = AcquireMask(self)
-                                            mask:SetTexture(file, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-                                            PlaceFogMask(mask, self.fogFrame, u0, v0, u1, v1, cw, ch, pw, ph)
-                                            tex:SetColorTexture(0.025, 0.03, 0.04, 0.78)
-                                            tex:SetVertexColor(1, 1, 1)
-                                            tex:SetAlpha(1)
-                                            PlaceHostRect(tex, self.fogFrame, u0, v0, u1, v1, cw, ch)
-                                            tex._u0, tex._v0, tex._u1, tex._v1 = u0, v0, u1, v1
-                                            if tex.AddMaskTexture then
-                                                tex:AddMaskTexture(mask)
-                                                tex._mask = mask
-                                            end
-                                            tex:Show()
+                                            DrawCatalogFogTile(self, file, u0, v0, u1, v1, cw, ch, pw, ph, ci)
                                         end
                                     end
                                 end
@@ -842,9 +1147,25 @@ local function DrawCatalogFog(self, host, cw, ch)
                         end
                     end
                 end
+            elseif zl and (zoneExploredCount[zoneID] or 0) == 0 and (ci == 0 or ci == 1) then
+                DrawLandMaskedVeil(self, ci, zl, zt, zr, zb, cw, ch, FOG.a)
             end
         end
     end
+end
+
+function FOG.ShownLandSig(self)
+    local tc = self.tileCache
+    if not tc then
+        return 0
+    end
+    local sig = 0
+    for key, land in pairs(tc) do
+        if land and land:IsShown() then
+            sig = sig + key + (land._lvl or 0) * 7
+        end
+    end
+    return sig
 end
 
 local function BuildFogLayer(self, host, cw, ch, show)
@@ -852,7 +1173,9 @@ local function BuildFogLayer(self, host, cw, ch, show)
     if not layer then
         return
     end
-    if layer._fogVersion == fogVersion and layer._fogBuilt then
+    local landSig = show and FOG.ShownLandSig(self) or 0
+    if layer._fogVersion == fogVersion and layer._fogBuilt
+        and (not show or (layer._revealHost == host and layer._revealLandSig == landSig)) then
         RepositionFogLayer(layer, cw, ch, true)
         SyncFogMasks(layer)
         layer:SetAlpha(1)
@@ -864,10 +1187,12 @@ local function BuildFogLayer(self, host, cw, ch, show)
     DrawCatalogFog(self, host, cw, ch)
     for i = (self.fogPoolUsed or 0) + 1, #layer.fogPool do
         local tex = layer.fogPool[i]
-        if tex._mask and tex.RemoveMaskTexture then
-            pcall(tex.RemoveMaskTexture, tex, tex._mask)
-        end
-        tex._mask = nil
+        ReleaseFogMasks(tex)
+        tex:Hide()
+    end
+    for i = (self.revealPoolUsed or 0) + 1, #(layer.revealPool or {}) do
+        local tex = layer.revealPool[i]
+        ReleaseFogMasks(tex)
         tex:Hide()
     end
     for i = (self.fogMaskUsed or 0) + 1, #(layer.fogMasks or {}) do
@@ -878,9 +1203,12 @@ local function BuildFogLayer(self, host, cw, ch, show)
     end
     layer._fogVersion = fogVersion
     layer._fogBuilt = true
+    layer._revealHost = self.host
+    layer._revealLandSig = landSig
     layer._fogCW = cw
     layer._fogCH = ch
     layer:SetShown(show and true or false)
+    SyncFogMasks(layer)
     return layer
 end
 
@@ -1129,7 +1457,12 @@ local function SetCanvasTileBackground(map, shown)
     local canvas = map and map.GetCanvas and map:GetCanvas()
     local bg = canvas and canvas.TiledBackground
     if bg and bg.SetAlpha then
-        bg:SetAlpha(shown and 1 or 0)
+        local alpha = shown and 1 or 0
+        if securecallfunction then
+            pcall(securecallfunction, bg.SetAlpha, bg, alpha)
+        else
+            bg:SetAlpha(alpha)
+        end
     end
 end
 
@@ -1345,7 +1678,13 @@ local function UpdateTiles(self)
     -- Soft-hide off-screen tiles without immediately evicting their GPU texture
     -- bindings; only recycle the oldest detail tiles when above SOFT_TILE_CACHE.
     local cachedCount = 0
-    local evictKeys
+    local evictKeys = self._evictKeys
+    if not evictKeys then
+        evictKeys = {}
+        self._evictKeys = evictKeys
+    else
+        wipe(evictKeys)
+    end
     for key, tex in pairs(self.tileCache) do
         cachedCount = cachedCount + 1
         if tex._token ~= self.frameToken then
@@ -1353,17 +1692,20 @@ local function UpdateTiles(self)
                 tex:Hide()
             end
             if tex._lvl ~= 3 then
-                evictKeys = evictKeys or {}
                 evictKeys[#evictKeys + 1] = key
             end
         end
     end
-    if evictKeys and cachedCount > SOFT_TILE_CACHE then
-        table.sort(evictKeys, function(a, b)
-            local ta = self.tileCache[a]
-            local tb = self.tileCache[b]
-            return ((ta and ta._token) or 0) < ((tb and tb._token) or 0)
-        end)
+    if #evictKeys > 0 and cachedCount > SOFT_TILE_CACHE then
+        if not self._evictCmp then
+            local cache = self.tileCache
+            self._evictCmp = function(a, b)
+                local ta = cache[a]
+                local tb = cache[b]
+                return ((ta and ta._token) or 0) < ((tb and tb._token) or 0)
+            end
+        end
+        table.sort(evictKeys, self._evictCmp)
         local drop = cachedCount - SOFT_TILE_CACHE
         for i = 1, math_min(drop, #evictKeys) do
             local key = evictKeys[i]
@@ -1441,37 +1783,74 @@ local function UpdateOcean(self, cw, ch)
     end
 end
 
-local function FadeBlizzardOverlays(self, active)
+local function PinLevel(map, kind)
+    local mgr = map and map.GetPinFrameLevelsManager and map:GetPinFrameLevelsManager()
+    if not (mgr and mgr.GetFrameLevelStart) then
+        return nil
+    end
+    local ok, level = pcall(mgr.GetFrameLevelStart, mgr, kind)
+    if not ok then
+        return nil
+    end
+    return Safe.Number(level)
+end
+
+-- Blizzard fog and zone highlights sit above the canvas. Cover them with the
+-- painted map instead of changing those pins. Changing a pin taints it, and
+-- opening the map in combat then blocks SetPassThroughButtons.
+local function RaisePaintedLayers(self)
     local map = self:GetMap()
-    local alpha = active and 0 or 1
-    if map.EnumeratePinsByTemplate then
-        for pin in map:EnumeratePinsByTemplate("MapHighlightPinTemplate") do
-            pin:SetAlpha(alpha)
+    local canvas = map and map.GetCanvas and map:GetCanvas()
+    if not (self.frame and canvas) then
+        return
+    end
+    local level = (canvas:GetFrameLevel() or 1) + 1
+    local cover = math_max(
+        PinLevel(map, "PIN_FRAME_LEVEL_MAP_HIGHLIGHT") or 0,
+        PinLevel(map, "PIN_FRAME_LEVEL_MAP_EXPLORATION") or 0,
+        PinLevel(map, "PIN_FRAME_LEVEL_FOG_OF_WAR") or 0
+    )
+    if cover > 0 then
+        level = math_max(level, cover + 1)
+    end
+    if self.frame:GetFrameLevel() ~= level then
+        self.frame:SetFrameLevel(level)
+    end
+    if self.landLayers then
+        for lvl, layer in pairs(self.landLayers) do
+            layer:SetFrameLevel(level + 1 + (LOD_SUBLEVEL[lvl] or 0))
         end
-        self._fadeFunc = self._fadeFunc or function(pin)
-            local hostMap = self:GetMap()
-            if self.host and IsEnabled() and hostMap then
-                pin:SetAlpha(0)
-            end
+    end
+    if self.landMaskFrames then
+        for _, maskFrame in pairs(self.landMaskFrames) do
+            maskFrame:SetFrameLevel(level + 1)
         end
-        for pin in map:EnumeratePinsByTemplate("MapExplorationPinTemplate") do
-            if not self.hooked[pin] then
-                self.hooked[pin] = true
-                hooksecurefunc(pin, "RefreshAlpha", self._fadeFunc)
-                hooksecurefunc(pin, "RefreshOverlays", self._fadeFunc)
-            end
-            -- RefreshAlpha runs protected pin setup. Calling it from here taints
-            -- the map open and blocks the read emote.
-            if pin.SetAlpha then
-                pin:SetAlpha(alpha)
+    end
+    if self.isleFrame then
+        self.isleFrame:SetFrameLevel(level + 5)
+    end
+    if self.fogFrame then
+        self.fogFrame:SetFrameLevel(level + 6)
+    end
+    if self.fogHosts then
+        for _, fLayer in pairs(self.fogHosts) do
+            if fLayer and fLayer.SetFrameLevel then
+                fLayer:SetFrameLevel(level + 6)
             end
         end
     end
+    if self.pinLayer then
+        self.pinLayer:SetFrameLevel(level + 8)
+    end
+end
+
+local function FadeBlizzardOverlays(self, active)
 end
 
 local CanvasProvider = {}
 local RaiseMarkerLayer, HideMarkerMapButtons, SyncMarkerIcons, QueueMarkerRestore
 local UpdateWorldCoords
+local KeepQuestIconsAbovePainted
 
 function CanvasProvider:GetMap()
     return self.owningMap or _G.WorldMapFrame
@@ -1531,16 +1910,8 @@ function CanvasProvider:OnAdded(map)
         self.viewSeaArt = art
         self.viewSeaFill = fill
         self.viewSeaPic = pic
-        if container.HookScript then
-            container:HookScript("OnSizeChanged", function()
-                if self.host and self.frame and self.frame:IsShown() then
-                    local current = map.GetCanvas and map:GetCanvas()
-                    if current then
-                        UpdateViewportSea(self, Safe.Width(current, 1002), Safe.Height(current, 668))
-                    end
-                end
-            end)
-        end
+        -- Size changes already redraw the sea from OnCanvasSizeChanged.
+        -- Hooking the scroll container taints it.
     end
 
     self.sea = root:CreateTexture(nil, "BACKGROUND", nil, -8)
@@ -1599,7 +1970,7 @@ function CanvasProvider:OnAdded(map)
 
     local fogFrame = CreateFrame("Frame", nil, root)
     fogFrame:SetAllPoints(root)
-    fogFrame:SetFrameLevel(root:GetFrameLevel() + 7)
+    fogFrame:SetFrameLevel(root:GetFrameLevel() + 6)
     fogFrame:Hide()
     self.fogFrame = fogFrame
     self.fogPool = {}
@@ -1607,6 +1978,14 @@ function CanvasProvider:OnAdded(map)
     self.pinLayer = CreateFrame("Frame", nil, root)
     self.pinLayer:SetAllPoints(root)
     self.pinLayer:SetFrameLevel(root:GetFrameLevel() + 8)
+    RaisePaintedLayers(self)
+
+    local classicPins = CreateFrame("Frame", nil, canvas)
+    classicPins:SetAllPoints(canvas)
+    classicPins:EnableMouse(false)
+    classicPins:SetFrameLevel((canvas:GetFrameLevel() or 1) + 20)
+    classicPins:Hide()
+    self.classicPinLayer = classicPins
 
     self.tileCache = {}
     self.tilePool = {}
@@ -1626,6 +2005,49 @@ local function ViewingBattlegroundMap(map)
     return not mapID or mapID == battleground
 end
 
+local paintRetryQueued = false
+
+local function QueuePaintRetry()
+    if paintRetryQueued then
+        return
+    end
+    paintRetryQueued = true
+    local function Retry()
+        paintRetryQueued = false
+        local map = _G.WorldMapFrame
+        if provider and map and map:IsShown() and not provider.host then
+            provider:Draw()
+        end
+    end
+    if C_Timer and C_Timer.After then
+        C_Timer.After(0, Retry)
+        C_Timer.After(0.1, function()
+            local map = _G.WorldMapFrame
+            if provider and map and map:IsShown() and not provider.host then
+                provider:Draw()
+            end
+        end)
+    else
+        Retry()
+    end
+end
+
+local function RefreshClassicOverlays(map)
+    if not (WM.UpdateOverlays and map) then
+        return
+    end
+    local mapID = Safe.Number(map.GetMapID and map:GetMapID())
+    local canvas = map.GetCanvas and map:GetCanvas()
+    if not (mapID and canvas and Geometry.IsSupportedHost(mapID) and Geometry.GetWorldRect(mapID)) then
+        WM.UpdateOverlays(canvas, map, nil, 1002, 668, 1)
+        return
+    end
+    local cw = Safe.Width(canvas, 1002)
+    local ch = Safe.Height(canvas, 668)
+    local zoom = Geometry.GetZoom and Geometry.GetZoom(map) or 1
+    WM.UpdateOverlays(canvas, map, mapID, cw, ch, zoom)
+end
+
 function CanvasProvider:Draw()
     if WM.held then
         return
@@ -1642,9 +2064,17 @@ function CanvasProvider:Draw()
             self.viewSeaFrame:Hide()
         end
         SetCanvasTileBackground(map, true)
+        if self.classicPinLayer then
+            self.classicPinLayer:Hide()
+        end
+        if WM.UpdateOverlays then
+            WM.UpdateOverlays(nil, map, nil, 1002, 668, 1)
+        end
         return
     end
-    if not map or not map:IsVisible() then
+    -- Rapid open and close can leave the frame shown before it is visible.
+    -- Treat a shown map as open so the satellite layer is not dropped.
+    if not map or not map:IsShown() then
         self.host = nil
         self.frame:Hide()
         if self.viewSeaFrame then
@@ -1652,6 +2082,12 @@ function CanvasProvider:Draw()
         end
         SetCanvasTileBackground(map, true)
         SyncMarkerIcons(false)
+        if self.classicPinLayer then
+            self.classicPinLayer:Hide()
+        end
+        if WM.UpdateOverlays then
+            WM.UpdateOverlays(nil, map, nil, 1002, 668, 1)
+        end
         return
     end
     local mapID = Safe.Number(map:GetMapID())
@@ -1662,17 +2098,48 @@ function CanvasProvider:Draw()
         active = true
         mapID = self.host
     end
+    if not active and IsEnabled() and map:IsShown() then
+        QueuePaintRetry()
+        if self.frame and self.frame:IsShown() and self.host then
+            return
+        end
+    end
     self.host = active and mapID or nil
     self.frame:SetShown(active)
+    if active then
+        RaisePaintedLayers(self)
+    end
     if not active and self.viewSeaFrame then
         self.viewSeaFrame:Hide()
     end
     SetCanvasTileBackground(map, not active)
     FadeBlizzardOverlays(self, active)
     HideMarkerMapButtons()
+    if self.classicPinLayer then
+        self.classicPinLayer:SetShown(not active and mapID ~= nil and Geometry.IsSupportedHost(mapID) and Geometry.GetWorldRect(mapID) ~= nil)
+    end
     if not active then
+        -- Classic map keeps the same pins, caves, and coordinates. Only the painted art stays off.
         SyncMarkerIcons(false)
-        UpdateWorldCoords(map, false)
+        local featureHost = mapID ~= nil and Geometry.IsSupportedHost(mapID) and Geometry.GetWorldRect(mapID) ~= nil
+        if featureHost and self.classicPinLayer then
+            local canvas = map:GetCanvas()
+            local cw = Safe.Width(canvas, 1002)
+            local ch = Safe.Height(canvas, 668)
+            self.classicPinLayer:SetFrameLevel((canvas:GetFrameLevel() or 1) + 20)
+            if not (InCombatLockdown and InCombatLockdown()) and WM.UpdatePins then
+                WM.UpdatePins(self.classicPinLayer, map, mapID, cw, ch)
+                if WM.SyncDuplicateTownsfolk then
+                    WM.SyncDuplicateTownsfolk()
+                end
+            else
+                RefreshClassicOverlays(map)
+            end
+            UpdateWorldCoords(map, true)
+        else
+            UpdateWorldCoords(map, false)
+            RefreshClassicOverlays(map)
+        end
         return
     end
     local canvas = map:GetCanvas()
@@ -1684,15 +2151,20 @@ function CanvasProvider:Draw()
     UpdateLandMasks(self, cw, ch)
     UpdateTiles(self)
     UpdateFog(self, map, cw, ch)
-    if WM.UpdatePins then
-        WM.UpdatePins(self.pinLayer, map, self.host, cw, ch)
+    -- In combat, draw the map and leave pin setup alone. Extra pins and quest
+    -- icon changes wait until combat ends, so map pins can finish their own setup.
+    if not (InCombatLockdown and InCombatLockdown()) then
+        if WM.UpdatePins then
+            WM.UpdatePins(self.pinLayer, map, self.host, cw, ch)
+        end
+        SyncMarkerIcons(true)
+        KeepQuestIconsAbovePainted()
+        if WM.SyncDuplicateTownsfolk then
+            WM.SyncDuplicateTownsfolk()
+        end
+        HideMarkerMapButtons()
+        QueueMarkerRestore()
     end
-    SyncMarkerIcons(true)
-    if WM.SyncDuplicateTownsfolk then
-        WM.SyncDuplicateTownsfolk()
-    end
-    HideMarkerMapButtons()
-    QueueMarkerRestore()
     UpdateWorldCoords(map, true)
 end
 
@@ -1926,6 +2398,27 @@ end
 
 local function LayoutMarkerPins(map)
     SoftenMapIconPassThrough(map)
+end
+
+KeepQuestIconsAbovePainted = function()
+    local api = MarkerAPI()
+    if not (api and provider and provider.pinLayer and provider.frame and provider.frame:IsShown()) then
+        return
+    end
+    if type(api.SetWorldMapIconBaseFrameLevel) ~= "function" then
+        return
+    end
+    local top = provider.pinLayer:GetFrameLevel() or 2010
+    local base = math_max(2016, top + 2)
+    if base > 8900 then
+        base = 8900
+    end
+    if markerLevelSet ~= base then
+        local ok, applied = pcall(api.SetWorldMapIconBaseFrameLevel, base, base)
+        if ok and applied ~= false then
+            markerLevelSet = base
+        end
+    end
 end
 
 SyncMarkerIcons = function(active)
@@ -2252,6 +2745,7 @@ UpdateWorldCoords = function(map, active)
 end
 
 function CanvasProvider:OnHide()
+    WM.held = false
     self.host = nil
     self._lastPinScale = nil
     if self.frame then
@@ -2326,7 +2820,7 @@ function CanvasProvider:OnCanvasScaleChanged()
         UpdateLandMasks(self, cw, ch)
         UpdateTiles(self)
         SyncFogToCanvas(self, cw, ch, scale)
-        if WM.UpdatePins then
+        if WM.UpdatePins and not (InCombatLockdown and InCombatLockdown()) then
             local now = GetTime and GetTime() or 0
             if not self._lastPinScale
                 or math_abs(scale - self._lastPinScale) / math_max(0.01, self._lastPinScale) >= 0.045
@@ -2336,6 +2830,8 @@ function CanvasProvider:OnCanvasScaleChanged()
                 WM.UpdatePins(self.pinLayer, map, self.host, cw, ch)
             end
         end
+    elseif not IsEnabled() then
+        self:Draw()
     end
 end
 
@@ -2366,11 +2862,15 @@ function CanvasProvider:OnCanvasPanChanged()
             UpdateViewportSea(self, Safe.Width(canvas, 1002), Safe.Height(canvas, 668))
         end
         UpdateTiles(self)
-        SyncMarkerIcons(true)
-        if WM.SyncDuplicateTownsfolk then
-            WM.SyncDuplicateTownsfolk()
+        if not (InCombatLockdown and InCombatLockdown()) then
+            SyncMarkerIcons(true)
+            if WM.SyncDuplicateTownsfolk then
+                WM.SyncDuplicateTownsfolk()
+            end
+            ApplyMarkerProjection()
         end
-        ApplyMarkerProjection()
+    elseif not IsEnabled() then
+        self:Draw()
     end
 end
 
@@ -2471,12 +2971,13 @@ local function Attach()
                 end)
             end
         end
-        WorldMapFrame:HookScript("OnShow", function()
+        ns.AfterWorldMapShow(function()
             HideMarkerMapButtons()
             QueueMarkerRestore()
             if provider and provider.OnShow then
                 provider:OnShow()
             end
+            QueuePaintRetry()
             if C_Timer and C_Timer.After then
                 C_Timer.After(0, HideMarkerMapButtons)
                 C_Timer.After(0.2, HideMarkerMapButtons)
@@ -2487,7 +2988,7 @@ local function Attach()
                 end)
             end
         end)
-        WorldMapFrame:HookScript("OnHide", function()
+        ns.AfterWorldMapHide(function()
             if provider and provider.OnHide then
                 provider:OnHide()
             end
@@ -2505,7 +3006,13 @@ local function Attach()
         WM._coordWatch = CreateFrame("Frame", nil, WorldMapFrame)
         WM._coordWatch:SetScript("OnUpdate", function(_, elapsed)
             local map = _G.WorldMapFrame
-            if not (map and map:IsShown() and provider and provider.host) then
+            if not (map and map:IsShown() and provider) then
+                return
+            end
+            if not provider.host then
+                if IsEnabled() then
+                    provider:Draw()
+                end
                 return
             end
             local dt = elapsed or 0
@@ -2547,6 +3054,8 @@ local function Attach()
     if not WM._fogEvents then
         WM._fogEvents = CreateFrame("Frame")
         WM._fogEvents:RegisterEvent("MAP_EXPLORATION_UPDATED")
+        WM._fogEvents:RegisterEvent("PLAYER_ENTERING_WORLD")
+        WM._fogEvents:RegisterEvent("ZONE_CHANGED_NEW_AREA")
         WM._fogEvents:SetScript("OnEvent", function()
             if WM.ClearFogCache then
                 WM.ClearFogCache()
@@ -2567,7 +3076,17 @@ local loader = CreateFrame("Frame")
 loader:RegisterEvent("PLAYER_LOGIN")
 loader:RegisterEvent("PLAYER_ENTERING_WORLD")
 loader:RegisterEvent("ADDON_LOADED")
+loader:RegisterEvent("PLAYER_REGEN_ENABLED")
 loader:SetScript("OnEvent", function(self, event, name)
+    if event == "PLAYER_REGEN_ENABLED" then
+        if provider and WorldMapFrame and WorldMapFrame:IsShown() then
+            provider:Draw()
+            if WM.RefreshMapIcons then
+                WM.RefreshMapIcons()
+            end
+        end
+        return
+    end
     if event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" or name == "Blizzard_WorldMap" then
         PreloadOcean()
         Attach()

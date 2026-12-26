@@ -434,7 +434,7 @@ local function OnQuestPinEnter(self)
     if item.zone and item.zone ~= "" then
         GameTooltip:AddLine(item.zone, pal.dim[1], pal.dim[2], pal.dim[3])
     end
-    GameTooltip:AddLine("Right-click to navigate.", pal.dim[1], pal.dim[2], pal.dim[3])
+    GameTooltip:AddLine("Ctrl-left-click to navigate.", pal.dim[1], pal.dim[2], pal.dim[3])
     GameTooltip:Show()
 end
 
@@ -472,7 +472,7 @@ local function AcquireQuestPin(parent)
     btn:SetScript("OnEnter", OnQuestPinEnter)
     btn:SetScript("OnLeave", OnQuestPinLeave)
     btn:SetScript("OnClick", function(self, button)
-        if button ~= "RightButton" then
+        if button ~= "LeftButton" or not (IsControlKeyDown and IsControlKeyDown()) then
             return
         end
         local item = self.item

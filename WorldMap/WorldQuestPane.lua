@@ -11,9 +11,11 @@ local pcall = pcall
 local type = type
 local math_max = math.max
 local math_min = math.min
+local math_floor = math.floor
 local string_format = string.format
 local string_find = string.find
 local string_lower = string.lower
+local table_concat = table.concat
 local CreateFrame = CreateFrame
 local InCombatLockdown = InCombatLockdown
 local hooksecurefunc = hooksecurefunc
@@ -65,6 +67,31 @@ local function Map()
     return _G.WorldMapFrame
 end
 
+-- Forever can return secret shown flags while the map is open. A raw boolean
+-- test then stops the quest pane before it is shown.
+local function FrameShown(frame, fallback)
+    if not (frame and frame.IsShown) then
+        return fallback and true or false
+    end
+    local ok, shown = pcall(frame.IsShown, frame)
+    if not ok or shown == nil or Safe.IsSecret(shown) then
+        return fallback and true or false
+    end
+    return shown and true or false
+end
+
+local function FrameVisible(frame)
+    local isVisible = frame and frame.IsVisible
+    if type(isVisible) ~= "function" then
+        return FrameShown(frame, false)
+    end
+    local ok, visible = pcall(isVisible, frame)
+    if not ok or visible == nil or Safe.IsSecret(visible) then
+        return FrameShown(frame, false)
+    end
+    return visible and true or false
+end
+
 local function LogFrame()
     local map = Map()
     if map and map.QuestLog then
@@ -113,6 +140,11 @@ local function Skin(frame)
     if _G.XiusCore and _G.XiusCore.GuardBackdrop then
         _G.XiusCore:GuardBackdrop(frame)
     end
+    local lib = _G.XiusCoreSettingsLib or _G.XiusUISettingsLib
+    if lib and lib.ApplyFrameTheme then
+        lib:ApplyFrameTheme(frame, "panel", { darkBg = true, alpha = 0.98 })
+        return
+    end
     frame:SetBackdrop({
         bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
         edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
@@ -121,8 +153,12 @@ local function Skin(frame)
         edgeSize = 12,
         insets = { left = 3, right = 3, top = 3, bottom = 3 },
     })
-    frame:SetBackdropColor(0.02, 0.02, 0.02, 0.92)
-    frame:SetBackdropBorderColor(0.55, 0.45, 0.25, 0.9)
+    frame:SetBackdropColor(0.04, 0.04, 0.05, 0.98)
+    local cr, cg, cb = 0.72, 0.58, 0.28
+    if _G.XiusUI and _G.XiusUI.Media and _G.XiusUI.Media.GetClassColor then
+        cr, cg, cb = _G.XiusUI.Media:GetClassColor(cr, cg, cb)
+    end
+    frame:SetBackdropBorderColor(cr, cg, cb, 0.90)
 end
 
 local function MakeFrame(parent)
@@ -244,6 +280,8 @@ local function EnableWheel(frame)
     end)
 end
 
+local ShowQuestMenu
+
 local function Row(index)
     local row = state.rows[index]
     if row then
@@ -307,7 +345,7 @@ local function Row(index)
             GameTooltip:AddLine(self.service.title, 1, 1, 1)
         end
         GameTooltip:AddLine("Left-click to show on the map.", 0.8, 0.8, 0.8)
-        GameTooltip:AddLine("Right-click to navigate.", 0.8, 0.8, 0.8)
+        GameTooltip:AddLine("Ctrl-left-click to navigate.", 0.8, 0.8, 0.8)
         GameTooltip:Show()
     end)
     row:SetScript("OnLeave", function()
@@ -322,11 +360,12 @@ local function Row(index)
             WM.RefreshQuestPane()
             return
         end
+        local ctrlLeft = button == "LeftButton" and IsControlKeyDown and IsControlKeyDown()
         if self.service and WM.FocusService then
-            WM.FocusService(self.service, button == "RightButton")
+            WM.FocusService(self.service, ctrlLeft)
             return
         end
-        if button == "RightButton" and self.mapID and self.x and self.y and ns.GPS then
+        if ctrlLeft and self.mapID and self.x and self.y and ns.GPS then
             ns.GPS.SetWaypoint(self.mapID, self.x, self.y, self.title)
         end
         if self.bossIndex and ns.Dungeon and ns.Dungeon.SelectBoss then
@@ -355,8 +394,12 @@ local function Row(index)
                 return
             end
         end
+        if self.questID and button == "RightButton" then
+            ShowQuestMenu(self)
+            return
+        end
         if self.questID and WM.ShowQuestOnPaintedMap then
-            WM.ShowQuestOnPaintedMap(self.questID, button ~= "RightButton")
+            WM.ShowQuestOnPaintedMap(self.questID, button == "LeftButton" and not ctrlLeft)
         end
     end)
     state.rows[index] = row
@@ -708,7 +751,7 @@ function WM.RefreshQuestPane()
     end
     LayoutTabs()
     UpdateQuestCount()
-    if not state.panel:IsShown() then
+    if not FrameShown(state.panel, true) then
         return
     end
     HideRows()
@@ -803,25 +846,85 @@ local function SetTreeMouse(frame, enabled)
     end
 end
 
-local function RestoreDefaultLogLook()
-    local log = LogFrame()
-    if not (log and state.replacingLog) then
+local function SetFrameAlphaSafe(frame, alpha)
+    if not (frame and frame.SetAlpha) then
         return
     end
-    log:SetAlpha(1)
-    SetTreeMouse(log, true)
+    if securecallfunction then
+        pcall(securecallfunction, frame.SetAlpha, frame, alpha)
+    else
+        pcall(frame.SetAlpha, frame, alpha)
+    end
+end
+
+local function SetUnderlyingQuestListAlpha(alpha)
+    if InCombatLockdown and InCombatLockdown() then
+        return
+    end
+    local log = LogFrame()
+    local questsFrame = log and log.QuestsFrame
+    local scrollFrame = _G.QuestScrollFrame
+    SetFrameAlphaSafe(questsFrame, alpha)
+    if scrollFrame and scrollFrame ~= questsFrame then
+        SetFrameAlphaSafe(scrollFrame, alpha)
+    end
+    local contents = (scrollFrame and scrollFrame.Contents) or (questsFrame and questsFrame["Contents"])
+    SetFrameAlphaSafe(contents, alpha)
+end
+
+local function RestoreDefaultLogLook()
+    if not state.replacingLog then
+        return
+    end
+    SetUnderlyingQuestListAlpha(1)
     state.replacingLog = false
 end
 
+local function PaneOnScreen()
+    local ok, ready = pcall(function()
+        local panel = state.panel
+        local map = Map()
+        if not (panel and map and FrameVisible(panel) and FrameShown(map, false)) then
+            return false
+        end
+        local width = Safe.Width(panel, 0) or 0
+        local height = Safe.Height(panel, 0) or 0
+        if width < 40 or height < 40 then
+            return false
+        end
+        if panel.GetRight and map.GetLeft and map.GetRight then
+            local okPanel, panelRight = pcall(panel.GetRight, panel)
+            local okLeft, mapLeft = pcall(map.GetLeft, map)
+            local okRight, mapRight = pcall(map.GetRight, map)
+            panelRight = okPanel and Safe.Number(panelRight) or nil
+            mapLeft = okLeft and Safe.Number(mapLeft) or nil
+            mapRight = okRight and Safe.Number(mapRight) or nil
+            if panelRight and mapLeft and mapRight then
+                if panelRight < mapLeft + 40 or panelRight > mapRight + 12 then
+                    return false
+                end
+            end
+        end
+        return true
+    end)
+    return ok and ready and true or false
+end
+
 -- M closes the map only when the default quest log's shown state matches questLogOpen.
--- Our pane replaces that log visually, so the frame stays shown and invisible while the pane is open.
+-- Our pane covers that log. The stock frame stays shown and is left otherwise untouched.
 local function SyncDefaultLog()
     local log = LogFrame()
     local map = Map()
     if not log then
         return
     end
-    local mapShown = map and map:IsShown()
+    -- Spacer anchoring resizes the map canvas. Doing that from addon code
+    -- taints the map, and the next pin refresh in combat blocks SetPassThroughButtons.
+    if InCombatLockdown and InCombatLockdown() then
+        state.pendingQuestLogRefresh = true
+        return
+    end
+    local mapShown = map and FrameShown(map, false)
     local wanted = DefaultLogWanted()
     if not mapShown then
         state.readingQuest = nil
@@ -836,11 +939,10 @@ local function SyncDefaultLog()
         if log.Show and not log:IsShown() and securecallfunction then
             securecallfunction(log.Show, log)
         end
-        log:SetAlpha(0)
-        SetTreeMouse(log, false)
+        SetUnderlyingQuestListAlpha(0)
         local details = DetailsFrame()
-        if details and details.Hide and details:IsShown() then
-            pcall(details.Hide, details)
+        if details and details.Hide and details:IsShown() and securecallfunction then
+            pcall(securecallfunction, details.Hide, details)
         end
         if state.panel and not state.parchmentShown then
             state.panel:Hide()
@@ -850,8 +952,10 @@ local function SyncDefaultLog()
         if log.Show and not log:IsShown() and securecallfunction then
             securecallfunction(log.Show, log)
         end
-        log:SetAlpha(0)
-        SetTreeMouse(log, false)
+        -- Keep the stock QuestLog container shown so M closes the map, while
+        -- suppressing its underlying QuestScrollFrame so default quest text
+        -- cannot bleed through behind the custom Quests / Shops / Trainers pane.
+        SetUnderlyingQuestListAlpha(0)
     else
         RestoreDefaultLogLook()
         if log.SetShown and securecallfunction then
@@ -859,14 +963,43 @@ local function SyncDefaultLog()
         end
     end
     if map and map.UpdateSpacerFrameAnchoring then
-        pcall(map.UpdateSpacerFrameAnchoring, map)
+        if securecallfunction then
+            pcall(securecallfunction, map.UpdateSpacerFrameAnchoring, map)
+        else
+            pcall(map.UpdateSpacerFrameAnchoring, map)
+        end
     end
 end
 
+local function PaneShouldShow()
+    if not PaneOpen() then
+        return false
+    end
+    -- A leftover read flag must not leave the quest list blank.
+    if state.readingQuest and state.parchmentShown and state.parchment and state.parchment:IsShown() then
+        return false
+    end
+    if state.readingQuest and not (state.parchment and state.parchment:IsShown()) then
+        state.readingQuest = nil
+        state.parchmentShown = nil
+    end
+    return true
+end
+
 function ApplyOpen()
-    local open = PaneOpen()
+    if InCombatLockdown and InCombatLockdown() then
+        local open = PaneShouldShow()
+        if state.panel then
+            state.panel:SetShown(open)
+        end
+        if open then
+            WM.RefreshQuestPane()
+        end
+        return
+    end
+    local open = PaneShouldShow()
     if state.panel then
-        state.panel:SetShown(open and not state.readingQuest)
+        state.panel:SetShown(open)
     end
     if state.toggle then
         -- Open: arrow points right, to close the panel.
@@ -876,7 +1009,7 @@ function ApplyOpen()
         state.toggle:SetPushedTexture("Interface\\Buttons\\UI-SpellbookIcon-" .. page .. "-Down")
     end
     local map = Map()
-    if map and map:IsShown() then
+    if map and FrameShown(map, true) then
         SetQuestLogCVar(open)
     end
     SyncDefaultLog()
@@ -920,15 +1053,17 @@ local function QuestTitle(questID)
 end
 
 local function QuestBody(questID)
-    if C_QuestLog and C_QuestLog.SetSelectedQuest then
-        pcall(C_QuestLog.SetSelectedQuest, questID)
+    if not (InCombatLockdown and InCombatLockdown()) then
+        if C_QuestLog and C_QuestLog.SetSelectedQuest then
+            pcall(C_QuestLog.SetSelectedQuest, questID)
+        end
     end
     local index
     if C_QuestLog and C_QuestLog.GetLogIndexForQuestID then
         local ok, logIndex = pcall(C_QuestLog.GetLogIndexForQuestID, questID)
         index = ok and Safe.Number(logIndex) or nil
     end
-    if index and SelectQuestLogEntry then
+    if index and SelectQuestLogEntry and not (InCombatLockdown and InCombatLockdown()) then
         pcall(SelectQuestLogEntry, index)
     end
     local description, objectives = "", ""
@@ -1010,15 +1145,10 @@ local function LayoutParchment()
         return
     end
     frame:ClearAllPoints()
-    if canvas then
-        frame:SetPoint("TOPLEFT", canvas, "TOPRIGHT", 0, 0)
-        frame:SetPoint("BOTTOMLEFT", canvas, "BOTTOMRIGHT", 0, 0)
-        frame:SetPoint("RIGHT", map, "RIGHT", -4, 0)
-    else
-        frame:SetWidth(PANEL_W)
-        frame:SetPoint("TOPRIGHT", map, "TOPRIGHT", -4, -58)
-        frame:SetPoint("BOTTOMRIGHT", map, "BOTTOMRIGHT", -4, 4)
-    end
+    local logW = Safe.Number(map.questLogWidth, PANEL_W) or PANEL_W
+    frame:SetWidth(math_max(PANEL_W, logW - 8))
+    frame:SetPoint("TOPRIGHT", map, "TOPRIGHT", -4, -58)
+    frame:SetPoint("BOTTOMRIGHT", map, "BOTTOMRIGHT", -4, 4)
     local width = frame:GetWidth() or 0
     local height = frame:GetHeight() or 0
     if (width < 40 or height < 40) and canvas and map and canvas.GetRight and map.GetRight then
@@ -1090,6 +1220,256 @@ local function QuestLogIndexForID(questID)
         if idx and idx > 0 then return idx end
     end
     return nil
+end
+
+local function AbandonItemText(items)
+    if type(items) ~= "table" or #items == 0 then
+        return nil
+    end
+    local names = {}
+    for i = 1, #items do
+        local itemID = Safe.Number(items[i])
+        local name
+        if itemID and Item and Item.CreateFromItemID then
+            local okItem, item = pcall(Item.CreateFromItemID, Item, itemID)
+            if okItem and item and item.GetItemName then
+                local okName, raw = pcall(item.GetItemName, item)
+                name = okName and Safe.String(raw) or nil
+            end
+        end
+        if not name and itemID and C_Item and C_Item.GetItemNameByID then
+            local okName, raw = pcall(C_Item.GetItemNameByID, itemID)
+            name = okName and Safe.String(raw) or nil
+        end
+        if not name and itemID and GetItemInfo then
+            local okName, raw = pcall(GetItemInfo, itemID)
+            name = okName and Safe.String(raw) or nil
+        end
+        if name and name ~= "" then
+            names[#names + 1] = name
+        end
+    end
+    if #names > 0 then
+        return table_concat(names, ", ")
+    end
+    return "quest items"
+end
+
+local function ConfirmAbandonQuest(questID)
+    if not questID then
+        return
+    end
+    if not (InCombatLockdown and InCombatLockdown()) then
+        local idx = QuestLogIndexForID(questID)
+        if idx and SelectQuestLogEntry then
+            pcall(SelectQuestLogEntry, idx)
+        elseif C_QuestLog and C_QuestLog.SetSelectedQuest then
+            pcall(C_QuestLog.SetSelectedQuest, questID)
+        end
+    end
+    if C_QuestLog and C_QuestLog.SetAbandonQuest then
+        pcall(C_QuestLog.SetAbandonQuest)
+    elseif SetAbandonQuest then
+        pcall(SetAbandonQuest)
+    end
+    local qName = (GetAbandonQuestName and Safe.String(GetAbandonQuestName())) or QuestTitle(questID) or "this quest"
+    local items
+    if C_QuestLog and C_QuestLog.GetAbandonQuestItems then
+        local okItems, rawItems = pcall(C_QuestLog.GetAbandonQuestItems)
+        if okItems then
+            items = AbandonItemText(rawItems)
+        end
+    elseif GetAbandonQuestItems then
+        local okItems, rawItems = pcall(GetAbandonQuestItems)
+        if okItems then
+            items = Safe.String(rawItems) or AbandonItemText(rawItems)
+        end
+    end
+    if not StaticPopup_Show then
+        return
+    end
+    if items then
+        if StaticPopup_Hide then
+            pcall(StaticPopup_Hide, "ABANDON_QUEST")
+        end
+        StaticPopup_Show("ABANDON_QUEST_WITH_ITEMS", qName, items)
+    else
+        if StaticPopup_Hide then
+            pcall(StaticPopup_Hide, "ABANDON_QUEST_WITH_ITEMS")
+        end
+        StaticPopup_Show("ABANDON_QUEST", qName)
+    end
+end
+
+local function ShareQuest(questID)
+    if not questID or (InCombatLockdown and InCombatLockdown()) then
+        return
+    end
+    local idx = QuestLogIndexForID(questID)
+    if idx and SelectQuestLogEntry then
+        pcall(SelectQuestLogEntry, idx)
+    elseif C_QuestLog and C_QuestLog.SetSelectedQuest then
+        pcall(C_QuestLog.SetSelectedQuest, questID)
+    end
+    if QuestLogPushQuest then
+        pcall(QuestLogPushQuest)
+    elseif C_QuestLog and C_QuestLog.PushQuest then
+        pcall(C_QuestLog.PushQuest)
+    end
+end
+
+local function QuestCanShare(questID)
+    if not (IsInGroup and IsInGroup()) then
+        return false
+    end
+    if C_QuestLog and C_QuestLog.IsPushableQuest then
+        local ok, pushable = pcall(C_QuestLog.IsPushableQuest, questID)
+        return ok and Safe.Flag(pushable)
+    end
+    if GetQuestLogPushable then
+        local ok, pushable = pcall(GetQuestLogPushable)
+        return ok and Safe.Flag(pushable)
+    end
+    return true
+end
+
+local function QuestCanAbandon(questID)
+    if C_QuestLog and C_QuestLog.CanAbandonQuest then
+        local ok, can = pcall(C_QuestLog.CanAbandonQuest, questID)
+        if ok then
+            return Safe.Flag(can)
+        end
+    end
+    return true
+end
+
+local questMenu
+
+local function HideQuestMenu()
+    if questMenu then
+        questMenu:Hide()
+    end
+end
+
+local function ShowFallbackQuestMenu(row, entries)
+    if not questMenu then
+        questMenu = MakeFrame(UIParent)
+        questMenu:SetFrameStrata("FULLSCREEN_DIALOG")
+        questMenu:SetClampedToScreen(true)
+        questMenu:EnableMouse(true)
+        questMenu.buttons = {}
+    end
+    local width = 148
+    local height = 8
+    for i = 1, #entries do
+        local btn = questMenu.buttons[i]
+        if not btn then
+            btn = CreateFrame("Button", nil, questMenu)
+            btn:SetHeight(18)
+            btn:SetNormalFontObject("GameFontHighlightSmall")
+            btn:SetHighlightFontObject("GameFontNormalSmall")
+            local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+            hl:SetAllPoints()
+            hl:SetColorTexture(1, 0.82, 0, 0.18)
+            btn:SetScript("OnClick", function(self)
+                HideQuestMenu()
+                if self.action and not self.disabled then
+                    self.action()
+                end
+            end)
+            questMenu.buttons[i] = btn
+        end
+        btn:ClearAllPoints()
+        btn:SetPoint("TOPLEFT", questMenu, "TOPLEFT", 6, -height)
+        btn:SetPoint("RIGHT", questMenu, "RIGHT", -6, 0)
+        btn:SetText(entries[i].text)
+        btn.action = entries[i].action
+        btn.disabled = entries[i].disabled and true or false
+        local label = btn.GetFontString and btn:GetFontString()
+        if label then
+            if btn.disabled then
+                label:SetTextColor(0.5, 0.5, 0.5)
+            else
+                label:SetTextColor(1, 0.82, 0)
+            end
+        end
+        btn:Show()
+        height = height + 18
+    end
+    for i = #entries + 1, #questMenu.buttons do
+        questMenu.buttons[i]:Hide()
+    end
+    questMenu:SetSize(width, height + 6)
+    questMenu:ClearAllPoints()
+    questMenu:SetPoint("TOPLEFT", row, "BOTTOMLEFT", 8, 0)
+    questMenu:Show()
+end
+
+ShowQuestMenu = function(row)
+    local questID = row and row.questID
+    if not questID then
+        return
+    end
+    local tracked = IsQuestTracked(questID)
+    local entries = {
+        {
+            text = tracked and "Untrack Quest" or "Track Quest",
+            action = function()
+                SetQuestTracked(questID, not tracked)
+                if state.panel and state.panel:IsShown() then
+                    WM.RefreshQuestPane()
+                end
+            end,
+        },
+    }
+    if C_SuperTrack and C_SuperTrack.GetSuperTrackedQuestID and C_SuperTrack.SetSuperTrackedQuestID then
+        local okSuper, superID = pcall(C_SuperTrack.GetSuperTrackedQuestID)
+        superID = okSuper and Safe.Number(superID) or nil
+        if superID ~= questID then
+            entries[#entries + 1] = {
+                text = "Super Track Quest",
+                action = function()
+                    pcall(C_SuperTrack.SetSuperTrackedQuestID, questID)
+                end,
+            }
+        else
+            entries[#entries + 1] = {
+                text = "Stop Super Tracking",
+                action = function()
+                    pcall(C_SuperTrack.SetSuperTrackedQuestID, 0)
+                end,
+            }
+        end
+    end
+    entries[#entries + 1] = {
+        text = "Share Quest",
+        disabled = not QuestCanShare(questID),
+        action = function()
+            ShareQuest(questID)
+        end,
+    }
+    if QuestCanAbandon(questID) then
+        entries[#entries + 1] = {
+            text = "Abandon Quest",
+            action = function()
+                ConfirmAbandonQuest(questID)
+            end,
+        }
+    end
+    if MenuUtil and type(MenuUtil.CreateContextMenu) == "function" then
+        HideQuestMenu()
+        MenuUtil.CreateContextMenu(row, function(_, root)
+            for i = 1, #entries do
+                local entry = entries[i]
+                local button = root:CreateButton(entry.text, entry.action)
+                if entry.disabled and button and button.SetEnabled then
+                    button:SetEnabled(false)
+                end
+            end
+        end)
+        return
+    end
+    ShowFallbackQuestMenu(row, entries)
 end
 
 local function EnsureParchment()
@@ -1201,30 +1581,7 @@ local function EnsureParchment()
     abandonBtn:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 14, 12)
     abandonBtn:SetText("Abandon")
     abandonBtn:SetScript("OnClick", function()
-        local qid = frame._questID
-        if not qid then return end
-        local idx = QuestLogIndexForID and QuestLogIndexForID(qid)
-        if idx and SelectQuestLogEntry then
-            pcall(SelectQuestLogEntry, idx)
-        elseif C_QuestLog and C_QuestLog.SetSelectedQuest then
-            pcall(C_QuestLog.SetSelectedQuest, qid)
-        end
-        if C_QuestLog and C_QuestLog.SetAbandonQuest then
-            pcall(C_QuestLog.SetAbandonQuest)
-        elseif SetAbandonQuest then
-            pcall(SetAbandonQuest)
-        end
-        local qName = (GetAbandonQuestName and Safe.String(GetAbandonQuestName())) or QuestTitle(qid) or "this quest"
-        if StaticPopup_Show then
-            if C_QuestLog and C_QuestLog.GetAbandonQuestItems then
-                local okI, items = pcall(C_QuestLog.GetAbandonQuestItems)
-                if okI and type(items) == "table" and #items > 0 then
-                    StaticPopup_Show("ABANDON_QUEST_WITH_ITEMS", qName)
-                    return
-                end
-            end
-            StaticPopup_Show("ABANDON_QUEST", qName)
-        end
+        ConfirmAbandonQuest(frame._questID)
     end)
     frame.abandonBtn = abandonBtn
 
@@ -1233,19 +1590,7 @@ local function EnsureParchment()
     shareBtn:SetPoint("LEFT", abandonBtn, "RIGHT", 4, 0)
     shareBtn:SetText("Share")
     shareBtn:SetScript("OnClick", function()
-        local qid = frame._questID
-        if not qid then return end
-        local idx = QuestLogIndexForID and QuestLogIndexForID(qid)
-        if idx and SelectQuestLogEntry then
-            pcall(SelectQuestLogEntry, idx)
-        elseif C_QuestLog and C_QuestLog.SetSelectedQuest then
-            pcall(C_QuestLog.SetSelectedQuest, qid)
-        end
-        if QuestLogPushQuest then
-            pcall(QuestLogPushQuest)
-        elseif C_QuestLog and C_QuestLog.PushQuest then
-            pcall(C_QuestLog.PushQuest)
-        end
+        ShareQuest(frame._questID)
     end)
     frame.shareBtn = shareBtn
 
@@ -1451,6 +1796,117 @@ local function AcquireRewardButton(box, idx)
     return btn
 end
 
+local function FactionDisplayName(factionID)
+    factionID = Safe.Number(factionID)
+    if not factionID then
+        return nil
+    end
+    if C_Reputation and C_Reputation.GetFactionDataByID then
+        local ok, data = pcall(C_Reputation.GetFactionDataByID, factionID)
+        if ok and type(data) == "table" and not Safe.IsSecret(data) then
+            if Safe.Flag(data.isHeader) and not Safe.Flag(data.isHeaderWithRep) then
+                return nil
+            end
+            local name = Safe.String(data.name)
+            if name and name ~= "" then
+                return name
+            end
+        end
+    end
+    if C_MajorFactions and C_MajorFactions.GetMajorFactionData then
+        local ok, data = pcall(C_MajorFactions.GetMajorFactionData, factionID)
+        if ok and type(data) == "table" and not Safe.IsSecret(data) then
+            local name = Safe.String(data.name)
+            if name and name ~= "" then
+                return name
+            end
+        end
+    end
+    return nil
+end
+
+local function AddReputationReward(list, seen, factionID, name, amount)
+    amount = Safe.Number(amount)
+    if not amount or amount == 0 then
+        return
+    end
+    factionID = Safe.Number(factionID)
+    if factionID and seen[factionID] then
+        return
+    end
+    name = Safe.String(name)
+    if (not name or name == "") and factionID then
+        name = FactionDisplayName(factionID)
+    end
+    if not name or name == "" then
+        return
+    end
+    if factionID then
+        seen[factionID] = true
+    end
+    list[#list + 1] = { name = name, amount = amount }
+end
+
+local function QuestReputationRewards(questID)
+    local list, seen = {}, {}
+    questID = Safe.Number(questID)
+    if not questID then
+        return list
+    end
+    if not (InCombatLockdown and InCombatLockdown()) and C_QuestLog and C_QuestLog.SetSelectedQuest then
+        pcall(C_QuestLog.SetSelectedQuest, questID)
+    end
+    local index
+    if C_QuestLog and C_QuestLog.GetLogIndexForQuestID then
+        local ok, logIndex = pcall(C_QuestLog.GetLogIndexForQuestID, questID)
+        index = ok and Safe.Number(logIndex) or nil
+    end
+    if index and type(SelectQuestLogEntry) == "function" and not (InCombatLockdown and InCombatLockdown()) then
+        pcall(SelectQuestLogEntry, index)
+    end
+    if type(ProcessQuestLogRewardFactions) == "function" then
+        pcall(ProcessQuestLogRewardFactions)
+    end
+    if type(GetNumQuestLogRewardFactions) == "function" and type(GetQuestLogRewardFactionInfo) == "function" then
+        local okN, count = pcall(GetNumQuestLogRewardFactions)
+        count = okN and Safe.Number(count, 0) or 0
+        for i = 1, count do
+            local ok, first, second, third = pcall(GetQuestLogRewardFactionInfo, i)
+            if ok then
+                local factionID = Safe.Number(first)
+                local amount = Safe.Number(second)
+                local name
+                if factionID and amount then
+                    -- The modern client stores this reward in hundredths.
+                    amount = amount / 100
+                    if amount == math_floor(amount) then
+                        amount = math_floor(amount)
+                    end
+                    name = FactionDisplayName(factionID)
+                else
+                    name = Safe.String(first)
+                    amount = Safe.Number(third) or Safe.Number(second)
+                end
+                AddReputationReward(list, seen, factionID, name, amount)
+            end
+        end
+    end
+    if C_QuestLog and C_QuestLog.GetQuestLogMajorFactionReputationRewards then
+        local ok, rewards = pcall(C_QuestLog.GetQuestLogMajorFactionReputationRewards, questID)
+        if ok and type(rewards) == "table" and not Safe.IsSecret(rewards) then
+            for i = 1, #rewards do
+                local row = rewards[i]
+                if type(row) == "table" and not Safe.IsSecret(row) then
+                    local factionID = Safe.Number(row.factionID)
+                    local amount = Safe.Number(row.rewardAmount)
+                    AddReputationReward(list, seen, factionID, FactionDisplayName(factionID), amount)
+                end
+            end
+        end
+    end
+    return list
+end
+
 local function PopulateParchmentRewards(frame, questID)
     local box = frame and frame.rewardBox
     if not box then
@@ -1556,7 +2012,8 @@ local function PopulateParchmentRewards(frame, questID)
 
     local xpStr = FormatQuestXP(xp)
     local moneyStr = FormatQuestMoney(money)
-    if not xpStr and not moneyStr and #choices == 0 and #rewards == 0 and not spellReward then
+    local reputations = QuestReputationRewards(questID)
+    if not xpStr and not moneyStr and #choices == 0 and #rewards == 0 and not spellReward and #reputations == 0 then
         box._contentHeight = 0
         box:Hide()
         return
@@ -1623,6 +2080,15 @@ local function PopulateParchmentRewards(frame, questID)
     end
     if moneyStr then
         AddText("Money: " .. moneyStr, false, 0)
+    end
+    if #reputations > 0 then
+        AddText("Reputation", true, 4)
+        for i = 1, #reputations do
+            local row = reputations[i]
+            local amount = row.amount
+            local sign = amount > 0 and "+" or ""
+            AddText(row.name .. ": " .. sign .. tostring(amount), false, 0)
+        end
     end
     if #choices > 0 then
         AddText("Choose one of these rewards:", false, 4)
@@ -1730,16 +2196,19 @@ function StopReading()
 end
 
 HideBlizzardQuestDetails = function()
+    if InCombatLockdown and InCombatLockdown() then
+        state.pendingQuestLogRefresh = true
+        return
+    end
     local details = DetailsFrame()
     if details and details.Hide and details.IsShown and details:IsShown() then
         state.hidingDetails = true
-        pcall(details.Hide, details)
+        if securecallfunction then
+            pcall(securecallfunction, details.Hide, details)
+        else
+            pcall(details.Hide, details)
+        end
         state.hidingDetails = nil
-    end
-    local log = LogFrame()
-    if log and state.replacingLog then
-        log:SetAlpha(0)
-        SetTreeMouse(log, false)
     end
 end
 
@@ -1943,38 +2412,9 @@ function WM.ShowQuestOnPaintedMap(questID, openText)
 end
 
 function WatchDetails()
-    local details = DetailsFrame()
-    if not details or not details.HookScript or state.detailsReadHooked then
-        return
-    end
+    -- QuestMapFrame_ShowQuestDetails is already hooked without tainting the
+    -- details frame. HookScript here taints that frame and the next pin refresh.
     state.detailsReadHooked = true
-    details:HookScript("OnShow", function(self)
-        if WM.questFocus or state.readingQuest then
-            state.hidingDetails = true
-            pcall(self.Hide, self)
-            state.hidingDetails = nil
-            if WM.questFocus then
-                KeepPaintedQuestMap(WM.questFocus, false)
-            end
-        end
-    end)
-    details:HookScript("OnHide", function()
-        if state.hidingDetails then
-            return
-        end
-        if state.readingQuest and not state.parchmentShown then
-            StopReading()
-        end
-    end)
-    local back = details.BackButton or details.ReturnButton
-    if back and back.HookScript and not back._xiusReadHook then
-        back._xiusReadHook = true
-        back:HookScript("OnClick", function()
-            if state.readingQuest and StopReading then
-                StopReading()
-            end
-        end)
-    end
 end
 
 local function SelectedQuestID()
@@ -2087,24 +2527,24 @@ HookQuestClicks = function()
             end
         end)
     end
-    for i = 1, 80 do
-        local line = _G["linePool" .. i]
-        if line and line.HookScript and not line._xiusQuestMap then
-            line._xiusQuestMap = true
-            line:HookScript("OnClick", function(self, button)
-                if button ~= "LeftButton" then
-                    return
-                end
-                if (IsShiftKeyDown and IsShiftKeyDown()) or (IsControlKeyDown and IsControlKeyDown()) or (IsAltKeyDown and IsAltKeyDown()) then
-                    return
-                end
-                local quest = self.Quest
-                local questID = quest and Safe.Number(quest.Id)
-                if questID then
-                    AfterExternalQuestOpen(questID)
-                end
-            end)
-        end
+    if not WM._xiusQuestTitleClickHook and type(QuestMapLogTitleButton_OnClick) == "function" then
+        WM._xiusQuestTitleClickHook = true
+        hooksecurefunc("QuestMapLogTitleButton_OnClick", function(self, button)
+            if button ~= "LeftButton" then
+                return
+            end
+            if (IsShiftKeyDown and IsShiftKeyDown()) or (IsControlKeyDown and IsControlKeyDown()) or (IsAltKeyDown and IsAltKeyDown()) then
+                return
+            end
+            local questID = self and Safe.Number(self.questID)
+            if not questID then
+                local quest = self and self.Quest
+                questID = quest and Safe.Number(quest.Id)
+            end
+            if questID then
+                AfterExternalQuestOpen(questID)
+            end
+        end)
     end
     local tracker = _G.QuestObjectiveTracker
     if tracker and not state.trackerHooked and tracker.OnBlockHeaderClick then
@@ -2176,14 +2616,22 @@ local function HideOneStock(frame)
         return
     end
     if frame.SetAlpha then
-        pcall(frame.SetAlpha, frame, 0)
+        if securecallfunction then
+            pcall(securecallfunction, frame.SetAlpha, frame, 0)
+        else
+            pcall(frame.SetAlpha, frame, 0)
+        end
     end
-    if not frame._xiusStockHide and frame.HookScript then
+    if not frame._xiusStockHide and type(hooksecurefunc) == "function" and frame.Show then
         frame._xiusStockHide = true
-        frame:HookScript("OnShow", function(self)
+        hooksecurefunc(frame, "Show", function(self)
             local map = Map()
-            if map and map:IsShown() and self.SetAlpha then
-                self:SetAlpha(0)
+            if map and FrameShown(map, false) and self.SetAlpha then
+                if securecallfunction then
+                    pcall(securecallfunction, self.SetAlpha, self, 0)
+                else
+                    self:SetAlpha(0)
+                end
             end
         end)
     end
@@ -2217,41 +2665,54 @@ function LayoutPane()
     if not (map and panel) then
         return
     end
-    HideStockSideToggle()
-    panel:ClearAllPoints()
-    if canvas then
-        -- Match the map canvas on the top and bottom edges.
-        panel:SetPoint("TOPLEFT", canvas, "TOPRIGHT", 0, 0)
-        panel:SetPoint("BOTTOMLEFT", canvas, "BOTTOMRIGHT", 0, 0)
-        panel:SetPoint("RIGHT", map, "RIGHT", -4, 0)
-    else
-        panel:SetWidth(PANEL_W)
-        panel:SetPoint("TOPRIGHT", map, "TOPRIGHT", -4, -58)
-        panel:SetPoint("BOTTOMRIGHT", map, "BOTTOMRIGHT", -4, 4)
+    if not (InCombatLockdown and InCombatLockdown()) then
+        HideStockSideToggle()
     end
-    local width = panel:GetWidth()
-    if width and width > 40 and state.child then
+    -- Anchor to the map itself. The canvas can run under the quest slot,
+    -- and a canvas-edge anchor then collapses the panel to nothing.
+    panel:ClearAllPoints()
+    local logW = Safe.Number(map.questLogWidth, PANEL_W) or PANEL_W
+    local width = math_max(PANEL_W, logW - 8)
+    panel:SetWidth(width)
+    panel:SetPoint("TOPRIGHT", map, "TOPRIGHT", -4, -58)
+    panel:SetPoint("BOTTOMRIGHT", map, "BOTTOMRIGHT", -4, 4)
+    if state.child then
         state.child:SetWidth(width - 32)
     end
     local host = canvas or map
     if state.toggle then
         state.toggle:SetParent(map)
         state.toggle:ClearAllPoints()
-        state.toggle:SetFrameLevel(panel:GetFrameLevel() + 6)
+        local panelLevel = 1
+        if panel.GetFrameLevel then
+            local okLevel, rawLevel = pcall(panel.GetFrameLevel, panel)
+            panelLevel = (okLevel and Safe.Number(rawLevel, 1)) or 1
+        end
+        state.toggle:SetFrameLevel(panelLevel + 6)
         state.toggle:SetPoint("TOPRIGHT", host, "TOPRIGHT", -4, -4)
         state.toggle:Show()
     end
     if state.gear then
         state.gear:SetParent(map)
         state.gear:ClearAllPoints()
-        state.gear:SetFrameLevel(panel:GetFrameLevel() + 7)
+        local gearLevel = 1
+        if panel.GetFrameLevel then
+            local okLevel, rawLevel = pcall(panel.GetFrameLevel, panel)
+            gearLevel = (okLevel and Safe.Number(rawLevel, 1)) or 1
+        end
+        state.gear:SetFrameLevel(gearLevel + 7)
         state.gear:SetPoint("RIGHT", state.toggle, "LEFT", -3, 0)
         state.gear:Show()
     end
     if state.playerZone and state.toggle then
         state.playerZone:SetParent(map)
         state.playerZone:ClearAllPoints()
-        state.playerZone:SetFrameLevel(panel:GetFrameLevel() + 7)
+        local zoneLevel = 1
+        if panel.GetFrameLevel then
+            local okLevel, rawLevel = pcall(panel.GetFrameLevel, panel)
+            zoneLevel = (okLevel and Safe.Number(rawLevel, 1)) or 1
+        end
+        state.playerZone:SetFrameLevel(zoneLevel + 7)
         state.playerZone:SetPoint("TOP", state.toggle, "BOTTOM", 0, -4)
         state.playerZone:Show()
     end
@@ -2288,7 +2749,7 @@ function LayoutTabs()
             visible[#visible + 1] = btn
         end
     end
-    local panelW = (state.panel and state.panel:GetWidth()) or PANEL_W
+    local panelW = Safe.Width(state.panel, PANEL_W) or PANEL_W
     local width = math_max(52, math.floor((panelW - 16) / math_max(1, #visible)))
     for i, btn in ipairs(visible) do
         btn:SetSize(width - 2, 22)
@@ -2337,10 +2798,23 @@ local function Build()
     panel:SetWidth(PANEL_W)
     panel:SetPoint("TOPRIGHT", map, "TOPRIGHT", -4, -58)
     panel:SetPoint("BOTTOMRIGHT", map, "BOTTOMRIGHT", -4, 4)
-    panel:SetFrameLevel(map:GetFrameLevel() + 40)
+    local mapLevel = 1
+    if map.GetFrameLevel then
+        local okLevel, rawLevel = pcall(map.GetFrameLevel, map)
+        mapLevel = (okLevel and Safe.Number(rawLevel, 1)) or 1
+    end
+    panel:SetFrameLevel(mapLevel + 40)
+    if panel.SetFrameStrata then
+        panel:SetFrameStrata("DIALOG")
+    end
     panel:EnableMouse(true)
     EnableWheel(panel)
     Skin(panel)
+    local opaqueBg = panel:CreateTexture(nil, "BACKGROUND", nil, -7)
+    opaqueBg:SetPoint("TOPLEFT", panel, "TOPLEFT", 3, -3)
+    opaqueBg:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -3, 3)
+    opaqueBg:SetColorTexture(0.05, 0.05, 0.06, 0.98)
+    panel._opaqueBg = opaqueBg
     state.panel = panel
 
     local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -2464,35 +2938,139 @@ local function Build()
 
     local grip = _G.XiusMapsWorldResizeGrip
     if grip then
-        grip:SetFrameLevel(panel:GetFrameLevel() + 8)
+        if grip.SetFrameStrata then
+            grip:SetFrameStrata("DIALOG")
+        end
+        grip:SetFrameLevel(math_max(90, panel:GetFrameLevel() + 12))
     end
 
-    local log = LogFrame()
-    if log and not state.logPaneHooked then
-        state.logPaneHooked = true
-        log:HookScript("OnShow", function(self)
+    -- Do not HookScript the stock quest log. That taints it, and the next
+    -- map pin refresh in combat blocks SetPassThroughButtons.
+
+    local function RaiseQuestPane()
+        local host = Map()
+        local questPanel = state.panel
+        if not (host and questPanel) then
+            return
+        end
+        -- DIALOG keeps the list above the painted canvas and the default quest log.
+        if questPanel.SetFrameStrata then
+            questPanel:SetFrameStrata("DIALOG")
+        end
+        local hostLevel = 1
+        if host.GetFrameLevel then
+            local okLevel, rawLevel = pcall(host.GetFrameLevel, host)
+            hostLevel = (okLevel and Safe.Number(rawLevel, 1)) or 1
+        end
+        local level = hostLevel + 40
+        local questLog = LogFrame()
+        if questLog and questLog.GetFrameLevel then
+            local okLog, rawLog = pcall(questLog.GetFrameLevel, questLog)
+            local logLevel = (okLog and Safe.Number(rawLog, 0)) or 0
+            if logLevel + 8 > level then
+                level = logLevel + 8
+            end
+        end
+        questPanel:SetFrameLevel(level)
+        if questPanel.SetAlpha then
+            questPanel:SetAlpha(1)
+        end
+    end
+
+    local function PaneIsBlank()
+        return not PaneOnScreen()
+    end
+
+    local function ShowQuestPane()
+        if InCombatLockdown and InCombatLockdown() then
+            state.pendingQuestLogRefresh = true
+            return
+        end
+        local host = Map()
+        if not host then
+            return
+        end
+        if not state.panel then
+            Build()
+        end
+        if not FrameShown(host, true) then
+            if state.panel then
+                state.panel:Hide()
+            end
+            return
+        end
+        -- Show and raise the list before any visibility check. A failed check
+        -- must not leave the right slot empty.
+        if PaneShouldShow() and state.panel then
+            state.panel:Show()
+            if state.panel.SetAlpha then
+                state.panel:SetAlpha(1)
+            end
+            RaiseQuestPane()
+            LayoutPane()
+        end
+        if not state.readingQuest then
+            HideBlizzardQuestDetails()
+        end
+        ApplyOpen()
+        if PaneShouldShow() and state.panel then
+            RaiseQuestPane()
+            state.panel:Show()
+            LayoutPane()
+            WM.RefreshQuestPane()
+            SyncDefaultLog()
+        end
+    end
+
+    local function RestoreQuestPaneSoon()
+        ShowQuestPane()
+        if not (C_Timer and C_Timer.After) then
+            return
+        end
+        C_Timer.After(0, ShowQuestPane)
+        C_Timer.After(0.15, ShowQuestPane)
+        C_Timer.After(0.35, ShowQuestPane)
+        C_Timer.After(0.7, ShowQuestPane)
+        C_Timer.After(1.2, function()
+            ShowQuestPane()
             local host = Map()
-            if not (host and host:IsShown()) then
+            if not (host and FrameShown(host, true) and PaneShouldShow()) then
                 return
             end
-            if DefaultLogWanted() then
-                self:SetAlpha(0)
-                SetTreeMouse(self, false)
-            elseif (PaneOpen() or state.panel) and not (InCombatLockdown and InCombatLockdown()) then
-                self:Hide()
+            if PaneIsBlank() then
+                -- The slot is open and our list did not come back. Show the
+                -- default quest log so the panel is not left empty.
+                RestoreDefaultLogLook()
+                local questLog = LogFrame()
+                if questLog and questLog.Show and not FrameShown(questLog, true) then
+                    pcall(questLog.Show, questLog)
+                end
             end
         end)
     end
 
-    map:HookScript("OnShow", function()
-        ApplyOpen()
-    end)
-    map:HookScript("OnHide", function()
+    WM.ShowQuestPane = RestoreQuestPaneSoon
+    WM.ShowQuestPaneNow = ShowQuestPane
+    ns.AfterWorldMapShow(RestoreQuestPaneSoon)
+    if EventRegistry and type(EventRegistry.RegisterCallback) == "function" and not WM._xiusQuestPaneShowEvent then
+        WM._xiusQuestPaneShowEvent = true
+        EventRegistry:RegisterCallback("WorldMapOnShow", RestoreQuestPaneSoon, WM)
+    end
+    if type(ToggleQuestLog) == "function" and hooksecurefunc and not WM._xiusToggleQuestLogHook then
+        WM._xiusToggleQuestLogHook = true
+        hooksecurefunc("ToggleQuestLog", function()
+            RestoreQuestPaneSoon()
+        end)
+    end
+    ns.AfterWorldMapHide(function()
         state.readingQuest = nil
         state.parchmentShown = nil
         WM.questFocus = nil
         if state.parchment then
             state.parchment:Hide()
+        end
+        if state.panel then
+            state.panel:Hide()
         end
         RestoreDefaultLogLook()
     end)
@@ -2502,13 +3080,24 @@ local function Build()
     if HookQuestClicks then
         HookQuestClicks()
     end
-    map:HookScript("OnSizeChanged", function()
-        LayoutPane()
-    end)
+    if map.OnCanvasSizeChanged and hooksecurefunc and not state.mapCanvasSizeHooked then
+        state.mapCanvasSizeHooked = true
+        hooksecurefunc(map, "OnCanvasSizeChanged", function()
+            if not state.inLayoutPane then
+                state.inLayoutPane = true
+                LayoutPane()
+                state.inLayoutPane = nil
+            end
+        end)
+    end
     if map.UpdateSpacerFrameAnchoring and not state.mapSpacerHooked then
         state.mapSpacerHooked = true
         hooksecurefunc(map, "UpdateSpacerFrameAnchoring", function()
-            LayoutPane()
+            if not state.inLayoutPane then
+                state.inLayoutPane = true
+                LayoutPane()
+                state.inLayoutPane = nil
+            end
         end)
     end
     ApplyOpen()
@@ -2544,13 +3133,43 @@ local function RaiseOpenDropDown()
 end
 
 local dropWatch = CreateFrame("Frame", nil, _G.WorldMapFrame)
+dropWatch:Hide()
 dropWatch._acc = 0
+ns.AfterWorldMapShow(function()
+    local map = Map()
+    if map and dropWatch:GetParent() ~= map then
+        dropWatch:SetParent(map)
+    end
+    dropWatch:Show()
+end)
+ns.AfterWorldMapHide(function()
+    dropWatch:Hide()
+end)
 dropWatch:SetScript("OnUpdate", function(self, elapsed)
     local map = Map()
-    if not (map and map:IsShown()) then
+    local mapOpen = false
+    if map and map.IsShown then
+        local okShown, shown = pcall(map.IsShown, map)
+        if okShown and shown ~= nil and not Safe.IsSecret(shown) then
+            mapOpen = shown and true or false
+        else
+            -- Shown state is unreadable. Leave the pane alone instead of hiding it.
+            mapOpen = nil
+        end
+    end
+    if mapOpen == false or not map then
         if self:GetParent() ~= map and map then
             self:SetParent(map)
         end
+        if state.panel and FrameShown(state.panel, false) then
+            state.panel:Hide()
+        end
+        return
+    end
+    if mapOpen ~= true then
+        return
+    end
+    if InCombatLockdown and InCombatLockdown() then
         return
     end
     self._acc = self._acc + (elapsed or 0)
@@ -2559,6 +3178,14 @@ dropWatch:SetScript("OnUpdate", function(self, elapsed)
     end
     self._acc = 0
     RaiseOpenDropDown()
+    if PaneShouldShow() and not PaneOnScreen() then
+        if not state.panel then
+            Build()
+        end
+        if WM.ShowQuestPaneNow then
+            pcall(WM.ShowQuestPaneNow)
+        end
+    end
 end)
 
 local loader = CreateFrame("Frame")
@@ -2566,6 +3193,7 @@ loader:RegisterEvent("PLAYER_LOGIN")
 loader:RegisterEvent("ADDON_LOADED")
 loader:RegisterEvent("QUEST_LOG_UPDATE")
 loader:RegisterEvent("PLAYER_REGEN_ENABLED")
+loader:RegisterEvent("WORLD_MAP_OPEN")
 pcall(loader.RegisterEvent, loader, "QUEST_WATCH_UPDATE")
 loader:SetScript("OnEvent", function(self, event, name)
     if event == "PLAYER_REGEN_ENABLED" then
@@ -2579,6 +3207,30 @@ loader:SetScript("OnEvent", function(self, event, name)
             if HookQuestClicks then
                 HookQuestClicks()
             end
+        end
+        if Map() and FrameShown(Map(), true) then
+            ApplyOpen()
+            if WM.ShowQuestPaneNow then
+                WM.ShowQuestPaneNow()
+            end
+        end
+        return
+    end
+    if event == "WORLD_MAP_OPEN" then
+        if not state.panel then
+            Build()
+        end
+        if WM.ShowQuestPane then
+            WM.ShowQuestPane()
+        elseif C_Timer and C_Timer.After then
+            C_Timer.After(0, function()
+                if not state.panel then
+                    Build()
+                end
+                if WM.ShowQuestPane then
+                    WM.ShowQuestPane()
+                end
+            end)
         end
         return
     end

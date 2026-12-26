@@ -140,6 +140,9 @@ end
 
 local function AcquireTransitLine(parent)
     local line = table_remove(transitLinePool)
+    if line and line.GetParent and line:GetParent() ~= parent then
+        line = nil
+    end
     if not line then
         if not parent.CreateLine then
             return nil
@@ -178,6 +181,10 @@ end
 
 local function DrawFlightHoverPaths(title)
     HideFlightHoverLines()
+    local db = ns.GetDB()
+    if not (db.world and db.world.showFlightPaths ~= false) then
+        return
+    end
     local FP = ns.FlightPaths
     if not (lastPinCtx and FP and FP.nodes and FP.paths and title) then
         return
@@ -217,6 +224,10 @@ local function DrawFlightHoverPaths(title)
                             and math_max(prevV, v) >= -0.05 and math_min(prevV, v) <= 1.05 then
                             lineIdx = lineIdx + 1
                             local ln = flightHoverLines[lineIdx]
+                            if ln and ln.GetParent and ln:GetParent() ~= parent then
+                                ln:Hide()
+                                ln = nil
+                            end
                             if not ln then
                                 ln = parent:CreateLine(nil, "ARTWORK", nil, 4)
                                 flightHoverLines[lineIdx] = ln
@@ -274,7 +285,11 @@ end
 local function AcquireButton(pool, parent, kind)
     for i = 1, #pool do
         if not pool[i]:IsShown() then
-            return pool[i]
+            local btn = pool[i]
+            if btn:GetParent() ~= parent then
+                btn:SetParent(parent)
+            end
+            return btn
         end
     end
     local btn = CreateFrame("Button", nil, parent)
@@ -317,7 +332,10 @@ local function AcquireButton(pool, parent, kind)
             DrawFlightHoverPaths(self._title)
             GameTooltip:SetText(self._title or "Flight Point", 1, 0.82, 0)
             GameTooltip:AddLine(self._known and "Discovered" or "Undiscovered", self._known and 0.35 or 0.7, self._known and 0.9 or 0.7, self._known and 0.35 or 0.7)
-            GameTooltip:AddLine("Hover shows real flight paths", 0.75, 0.75, 0.75)
+            local pathDB = ns.GetDB()
+            if pathDB.world and pathDB.world.showFlightPaths ~= false then
+                GameTooltip:AddLine("Hover shows real flight paths", 0.75, 0.75, 0.75)
+            end
         elseif self._kind == "portal" then
             GameTooltip:SetText(self._title or "Instance", self._raid and 0.35 or 1, self._raid and 1 or 0.82, self._raid and 0.45 or 0)
             if self._range then
@@ -484,8 +502,46 @@ local function DrawFlights(parent, host, cw, ch, invScale)
     end
 end
 
+local function PortalHostUV(e, host)
+    if e.map and e.u and e.v and host then
+        if host == e.map then
+            return e.u, e.v
+        end
+        local u, v = Geometry.Convert(e.map, host, e.u, e.v)
+        if u and v then
+            return u, v
+        end
+    end
+    return Geometry.WorldCoordsToHost(e.c, e.x, e.y, host)
+end
+
+local function ApplyPortalTexture(btn, raid)
+    local atlasName = raid and "Raid" or "Dungeon"
+    local atlasOK = false
+    if btn.tex.SetAtlas then
+        if C_Texture and C_Texture.GetAtlasInfo then
+            local ok, info = pcall(C_Texture.GetAtlasInfo, atlasName)
+            atlasOK = ok and type(info) == "table" and pcall(btn.tex.SetAtlas, btn.tex, atlasName, false)
+        else
+            atlasOK = pcall(btn.tex.SetAtlas, btn.tex, atlasName, false)
+        end
+    end
+    if atlasOK and btn.tex:GetTexture() then
+        btn.tex:SetTexCoord(0, 1, 0, 1)
+        btn.tex:SetVertexColor(1, 1, 1, 1)
+        return
+    end
+    btn.tex:SetTexture(PORTAL_FALLBACK)
+    btn.tex:SetTexCoord(0, 1, 0, 1)
+    if raid then
+        btn.tex:SetVertexColor(0.22, 0.96, 0.40, 1)
+    else
+        btn.tex:SetVertexColor(0.25, 0.78, 1.0, 1)
+    end
+end
+
 local function DrawPortalButton(parent, host, cw, ch, sz, instanceID, e, title, floor)
-    local u, v = Geometry.WorldCoordsToHost(e.c, e.x, e.y, host)
+    local u, v = PortalHostUV(e, host)
     if not (u and v and u >= 0 and u <= 1 and v >= 0 and v <= 1) then
         return
     end
@@ -493,6 +549,7 @@ local function DrawPortalButton(parent, host, cw, ch, sz, instanceID, e, title, 
     btn:SetSize(sz, sz)
     btn:ClearAllPoints()
     btn:SetPoint("CENTER", parent, "TOPLEFT", u * cw, -v * ch)
+    btn:SetFrameLevel((parent:GetFrameLevel() or 1) + 40)
     btn._instanceID = instanceID
     btn._floor = floor
     btn._title = title
@@ -503,19 +560,7 @@ local function DrawPortalButton(parent, host, cw, ch, sz, instanceID, e, title, 
     else
         btn._range = e.raid and "Raid" or "Dungeon"
     end
-    local atlasName = e.raid and "Raid" or "Dungeon"
-    if btn.tex.SetAtlas and pcall(btn.tex.SetAtlas, btn.tex, atlasName, false) and btn.tex:GetTexture() then
-        btn.tex:SetTexCoord(0, 1, 0, 1)
-        btn.tex:SetVertexColor(1, 1, 1, 1)
-    else
-        btn.tex:SetTexture(PORTAL_FALLBACK)
-        btn.tex:SetTexCoord(0, 1, 0, 1)
-        if e.raid then
-            btn.tex:SetVertexColor(0.22, 0.96, 0.40, 1)
-        else
-            btn.tex:SetVertexColor(0.25, 0.78, 1.0, 1)
-        end
-    end
+    ApplyPortalTexture(btn, e.raid and true or false)
     btn:Show()
 end
 
@@ -644,7 +689,7 @@ local function PlaceTownButton(parent, host, cw, ch, invScale, rec, drawn)
         if not (service and service.mapID and service.x and service.y) then
             return
         end
-        local navigate = button == "RightButton" or (IsControlKeyDown and IsControlKeyDown())
+        local navigate = button == "LeftButton" and IsControlKeyDown and IsControlKeyDown()
         if navigate and ns.GPS and ns.GPS.SetWaypoint then
             ns.GPS.SetWaypoint(service.mapID, service.x, service.y, service.name)
         end
@@ -726,6 +771,10 @@ local function DrawWorldLabels(parent, host, cw, ch, zoom, invScale)
             local u, v = Geometry.Convert(Geometry.WorldMapID(), host, spec.u, spec.v)
             if u and v and u >= -0.05 and u <= 1.05 and v >= -0.05 and v <= 1.05 then
                 local fs = labelPool[i]
+                if fs and fs.GetParent and fs:GetParent() ~= parent then
+                    fs:Hide()
+                    fs = nil
+                end
                 if not fs then
                     fs = parent:CreateFontString(nil, "OVERLAY", spec.large and "GameFontNormalLarge" or "GameFontNormalSmall")
                     fs:SetShadowOffset(1, -1)
@@ -788,6 +837,10 @@ local function DrawZoneLabels(parent, host, cw, ch, zoom, invScale)
                 local name = GetZoneName(zoneID)
                 if name then
                     local fs = zoneLabelPool[zoneID]
+                    if fs and fs.GetParent and fs:GetParent() ~= parent then
+                        fs:Hide()
+                        fs = nil
+                    end
                     if not fs then
                         fs = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
                         fs:SetJustifyH("CENTER")
@@ -1177,11 +1230,13 @@ local function GetZoneExploreData(zoneID)
         if ok and type(list) == "table" and not Safe.IsSecret(list) then
             for i = 1, #list do
                 local item = list[i]
-                if type(item) == "table" and not Safe.IsSecret(item) and not item.isShownByMouseOver then
+                if type(item) == "table" and not Safe.IsSecret(item) then
                     local ox = Safe.Number(item.offsetX)
                     local oy = Safe.Number(item.offsetY)
+                    local ew = Safe.Number(item.textureWidth) or 0
+                    local eh = Safe.Number(item.textureHeight) or 0
                     if ox and oy then
-                        explored[#explored + 1] = { ox, oy }
+                        explored[#explored + 1] = { ox, oy, ew, eh }
                     end
                     local fids = item.fileDataIDs
                     if type(fids) == "table" and not Safe.IsSecret(fids) then
@@ -1206,14 +1261,18 @@ local function GetZoneExploreData(zoneID)
     local total = #pieces
     local done = 0
     local missing = {}
+    local areaAtPos = C_MapExplorationInfo and C_MapExplorationInfo.GetExploredAreaIDsAtPosition
     for i = 1, total do
         local p = pieces[i]
         local pw, ph, ox, oy, fids = p[1], p[2], p[3], p[4], p[5]
         if pw and ph and ox and oy then
             local found = false
+            local cx = ox + pw * 0.5
+            local cy = oy + ph * 0.5
             for j = 1, #explored do
                 local e = explored[j]
-                if math_abs(e[1] - ox) <= 4 and math_abs(e[2] - oy) <= 4 then
+                if (math_abs(e[1] - ox) <= 8 and math_abs(e[2] - oy) <= 8)
+                    or (e[3] > 0 and e[4] > 0 and cx >= e[1] and cx <= (e[1] + e[3]) and cy >= e[2] and cy <= (e[2] + e[4])) then
                     found = true
                     break
                 end
@@ -1223,6 +1282,16 @@ local function GetZoneExploreData(zoneID)
                     if exploredFileIDs[fids[k]] then
                         found = true
                         break
+                    end
+                end
+            end
+            if not found and areaAtPos and CreateVector2D then
+                local zu = cx / 1002
+                local zv = cy / 668
+                if zu >= 0 and zu <= 1 and zv >= 0 and zv <= 1 then
+                    local okA, areas = pcall(areaAtPos, zoneID, CreateVector2D(zu, zv))
+                    if okA and type(areas) == "table" and not Safe.IsSecret(areas) and #areas > 0 then
+                        found = true
                     end
                 end
             end
@@ -1330,14 +1399,14 @@ local function DrawExplorePins(parent, host, cw, ch, invScale)
                                 GameTooltip:AddLine(format("%s  %.1f, %.1f", self._zoneName or "Zone", (self._zu or 0) * 100, (self._zv or 0) * 100), 0.9, 0.9, 0.9)
                                 GameTooltip:AddLine(format("Explored: %d/%d (%d%%)", self._done or 0, self._total or 0, self._pct or 0), 0.45, 0.85, 1)
                                 GameTooltip:AddLine("Left-click: Show discovery area", 0.78, 0.78, 0.78)
-                                GameTooltip:AddLine("Right-click: Set GPS waypoint", 0.78, 0.78, 0.78)
+                                GameTooltip:AddLine("Ctrl-left-click: Set GPS waypoint", 0.78, 0.78, 0.78)
                                 GameTooltip:Show()
                             end)
                             btn:SetScript("OnLeave", function()
                                 GameTooltip:Hide()
                             end)
                             btn:SetScript("OnClick", function(self, button)
-                                if button == "RightButton" then
+                                if button == "LeftButton" and IsControlKeyDown and IsControlKeyDown() then
                                     if ns.GPS and ns.GPS.SetWaypoint and self._zoneID and self._zu and self._zv then
                                         ns.GPS.SetWaypoint(self._zoneID, self._zu, self._zv, (self._zoneName or "Zone") .. " Discovery")
                                     end
@@ -1407,7 +1476,7 @@ function WM.UpdatePins(parent, map, host, cw, ch)
     HideExplorePins()
     local db = ns.GetDB()
     local w = db.world
-    if not w or w.enabled == false or not host or not map then
+    if not w or not host or not map then
         lastPinCtx.active = false
         for _, pt in pairs(lastHubCoords) do
             pt.active = false
@@ -1444,7 +1513,9 @@ function WM.UpdatePins(parent, map, host, cw, ch)
     if w.showFlights ~= false and zoom >= 1.55 then
         DrawFlights(parent, host, cw, ch, invScale)
     end
-    if w.showPortals ~= false and zoom >= 1.1 then
+    -- A fitted zone map is the view used to find an entrance, so those markers
+    -- stay up even when the zoom reading is still near the full-map value.
+    if w.showPortals ~= false and (Geometry.IsZoneHost(host) or zoom >= 1.1) then
         DrawPortals(parent, host, cw, ch, invScale)
     end
     local closeView = Geometry.IsZoneHost(host) or zoom >= 3.2
@@ -1461,6 +1532,9 @@ function WM.UpdatePins(parent, map, host, cw, ch)
         DrawExplorePins(parent, host, cw, ch, invScale)
     end
     DrawServiceMark(parent, host, cw, ch, invScale)
+    if WM.DrawGuideRoute then
+        WM.DrawGuideRoute(parent, host, cw, ch, invScale)
+    end
     if WM.UpdateOverlays then
         WM.UpdateOverlays(parent, map, host, cw, ch, zoom, invScale)
     end
@@ -1488,7 +1562,7 @@ DrawServiceMark = function(parent, host, cw, ch, invScale)
         servicePin:EnableMouse(true)
         servicePin:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         servicePin:SetScript("OnClick", function(self, button)
-            if button ~= "RightButton" then
+            if button ~= "LeftButton" or not (IsControlKeyDown and IsControlKeyDown()) then
                 return
             end
             local mark = WM.serviceMark
@@ -1522,7 +1596,7 @@ DrawServiceMark = function(parent, host, cw, ch, invScale)
             if self._typeName and self._typeName ~= "" then
                 GameTooltip:AddLine(self._typeName, 1, 0.86, 0.4)
             end
-            GameTooltip:AddLine("Right-click to navigate, or to clear.", 0.8, 0.8, 0.8)
+            GameTooltip:AddLine("Ctrl-left-click to navigate, or to clear.", 0.8, 0.8, 0.8)
             GameTooltip:Show()
         end)
         servicePin:SetScript("OnLeave", function()
@@ -1548,4 +1622,367 @@ DrawServiceMark = function(parent, host, cw, ch, invScale)
     servicePin._title = mark.title
     servicePin._typeName = mark.typeName
     servicePin:Show()
+end
+
+---------------------------------------------------------------------------
+-- Soft XiusGuide Route Hook (zero hard dependency; draws active + +1..+6)
+---------------------------------------------------------------------------
+
+WM._guideRoute = { pins = {}, lines = {}, ticks = {}, pts = {}, hits = {}, byNpc = {} }
+
+local function HideGuideRoute()
+    local gr = WM._guideRoute
+    for i = 1, #gr.pins do gr.pins[i]:Hide() end
+    for i = 1, #gr.lines do gr.lines[i]:Hide() end
+    for i = 1, #gr.ticks do gr.ticks[i]:Hide() end
+    for i = 1, #gr.hits do gr.hits[i]:Hide() end
+    for k in pairs(gr.byNpc) do gr.byNpc[k] = nil end
+end
+
+local function AcquirePatrolHit(parent, idx)
+    local gr = WM._guideRoute
+    local hit = gr.hits[idx]
+    if not hit then
+        hit = CreateFrame("Frame", nil, parent)
+        hit:SetSize(16, 16)
+        hit:EnableMouse(true)
+        if hit.SetMouseClickEnabled then
+            pcall(hit.SetMouseClickEnabled, hit, false)
+        end
+        hit:SetScript("OnEnter", function(self)
+            local p = self._patrol
+            if not p then return end
+            local segs = WM._guideRoute.byNpc[p.npcID]
+            if segs then
+                for k = 1, #segs do
+                    local ln = segs[k]
+                    if ln then
+                        ln:SetThickness((self._baseThick or 1.6) * 1.6)
+                        ln:SetColorTexture(self._r or 1, self._g or 0.8, self._b or 0.2, 1.0)
+                    end
+                end
+            end
+            GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
+            local nTitle = p.name or "Patrol"
+            if p.isElite then
+                nTitle = nTitle .. " |cffffb84d(Elite)|r"
+            end
+            GameTooltip:SetText(nTitle, 1, 0.84, 0.22)
+            if p.questTitle then
+                GameTooltip:AddLine(format("[%d] %s", p.questLevel or 1, p.questTitle), 1, 1, 1)
+            end
+            if p.reason then
+                GameTooltip:AddLine(p.reason, 0.65, 0.85, 1.0)
+            end
+            GameTooltip:Show()
+        end)
+        hit:SetScript("OnLeave", function(self)
+            local p = self._patrol
+            if p then
+                local segs = WM._guideRoute.byNpc[p.npcID]
+                if segs then
+                    for k = 1, #segs do
+                        local ln = segs[k]
+                        if ln then
+                            ln:SetThickness(self._baseThick or 1.6)
+                            ln:SetColorTexture(self._r or 1, self._g or 0.8, self._b or 0.2, self._baseAlpha or 0.5)
+                        end
+                    end
+                end
+            end
+            GameTooltip:Hide()
+        end)
+        gr.hits[idx] = hit
+    elseif hit:GetParent() ~= parent then
+        hit:SetParent(parent)
+    end
+    return hit
+end
+
+local function AcquireGuidePin(parent, idx)
+    local gr = WM._guideRoute
+    local pin = gr.pins[idx]
+    if not pin then
+        pin = CreateFrame("Button", nil, parent)
+        pin:EnableMouse(true)
+        local bg = pin:CreateTexture(nil, "ARTWORK")
+        bg:SetAllPoints()
+        bg:SetTexture(ns.Data.ICON_ROOT .. "badge_circle.tga")
+        pin.bg = bg
+        local txt = pin:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        txt:SetPoint("CENTER", 0, 0)
+        txt:SetShadowOffset(1, -1)
+        pin.txt = txt
+        pin:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            local hdr = self._title
+            if (not hdr or hdr == "") and self._sub and self._sub ~= "" then
+                hdr = self._sub
+            end
+            GameTooltip:SetText(hdr or "Guide Step", 1, 0.84, 0.22)
+            if self._sub and self._sub ~= "" and self._sub ~= hdr then
+                GameTooltip:AddLine(self._sub, 0.82, 0.82, 0.82, true)
+            end
+            if type(self._objectives) == "table" then
+                for k = 1, #self._objectives do
+                    GameTooltip:AddLine("• " .. tostring(self._objectives[k]), 0.95, 0.95, 0.95, true)
+                end
+            end
+            GameTooltip:Show()
+        end)
+        pin:SetScript("OnLeave", function()
+            GameTooltip:Hide()
+        end)
+        gr.pins[idx] = pin
+    elseif pin:GetParent() ~= parent then
+        pin:SetParent(parent)
+    end
+    pin:SetScale(1)
+    if pin.txt then
+        pin.txt:SetScale(1)
+    end
+    return pin
+end
+
+local function AcquireGuideLine(parent, idx)
+    local gr = WM._guideRoute
+    local line = gr.lines[idx]
+    if line and line.GetParent and line:GetParent() ~= parent then
+        line:Hide()
+        line = nil
+    end
+    if not line and parent.CreateLine then
+        line = parent:CreateLine(nil, "OVERLAY")
+        gr.lines[idx] = line
+    end
+    return line
+end
+
+local function AcquireGuideTick(parent, idx)
+    local gr = WM._guideRoute
+    local tick = gr.ticks[idx]
+    if tick and tick.GetParent and tick:GetParent() ~= parent then
+        tick:Hide()
+        tick = nil
+    end
+    if not tick then
+        tick = parent:CreateTexture(nil, "OVERLAY")
+        tick:SetTexture("Interface\\Minimap\\ROTATING-MINIMAPGUIDEARROW")
+        gr.ticks[idx] = tick
+    end
+    return tick
+end
+
+function WM.DrawGuideRoute(parent, host, cw, ch, invScale)
+    HideGuideRoute()
+    if not parent or not host or not cw or not ch then
+        return
+    end
+    local xg = _G.XiusGuide
+    if type(xg) ~= "table" or type(xg.GetNavRoute) ~= "function" then
+        return
+    end
+    local ok, route = pcall(xg.GetNavRoute)
+    if not ok or type(route) ~= "table" then
+        return
+    end
+    local active = route.active
+    if type(active) ~= "table" then
+        return
+    end
+
+    local gr = WM._guideRoute
+    local pts = gr.pts
+    for i = #pts, 1, -1 do pts[i] = nil end
+
+    local function pushNode(node, tag, r, g, b, sz)
+        if type(node) ~= "table" or not node.mapID or not node.x or not node.y then
+            return
+        end
+        local u, v = Geometry.Convert(node.mapID, host, node.x / 100, node.y / 100)
+        if u and v and u >= 0 and u <= 1 and v >= 0 and v <= 1 then
+            local rawTitle = node.title or node.label
+            if rawTitle and rawTitle ~= "" and type(node.stepNum) == "number" then
+                rawTitle = format("Step %d — %s", node.stepNum, rawTitle)
+            end
+            pts[#pts + 1] = {
+                u = u, v = v, tag = tag,
+                title = rawTitle,
+                sub = node.detail or node.sub or "",
+                objectives = node.objectives,
+                r = r, g = g, b = b, sz = sz,
+            }
+        end
+    end
+
+    if route.corpse then
+        pushNode(active, "!", 1.0, 0.25, 0.25, 22)
+    else
+        local travel = route.travel
+        if type(travel) == "table" and travel.mapID then
+            pushNode(travel, "T", 0.30, 0.85, 1.0, 20)
+        end
+        pushNode(active, "*", 1.0, 0.82, 0.15, 22)
+        local up = route.upcoming
+        if type(up) == "table" then
+            for i = 1, #up do
+                local alphaFade = math_max(0.45, 0.92 - (i - 1) * 0.08)
+                pushNode(up[i], "+" .. i, 0.35 * alphaFade, 0.88 * alphaFade, 0.55 * alphaFade, 16)
+            end
+        end
+    end
+
+    local scale = invScale or 1
+    local pinScale = math_max(0.05, math_min(4.0, scale))
+    local fontPath = _G.STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
+    local lvl = (parent.GetFrameLevel and parent:GetFrameLevel() or 1) + 11
+    local lineIdx = 0
+    local tickIdx = 0
+    for i = 1, #pts do
+        local p = pts[i]
+        local px = p.u * cw
+        local py = -p.v * ch
+        local pin = AcquireGuidePin(parent, i)
+        pin:SetScale(pinScale)
+        pin:SetSize(p.sz, p.sz)
+        pin:SetFrameLevel(lvl + (i == 1 and 2 or 0))
+        pin:ClearAllPoints()
+        pin:SetPoint("CENTER", parent, "TOPLEFT", px / pinScale, py / pinScale)
+        pin.bg:SetVertexColor(p.r, p.g, p.b, 0.95)
+        if pin.txt then
+            pin.txt:SetScale(1)
+            pin.txt:SetFont(fontPath, (p.sz >= 20) and 11 or 9, "OUTLINE")
+            pin.txt:SetText(p.tag)
+        end
+        pin._title = p.title
+        pin._sub = p.sub
+        pin._objectives = p.objectives
+        pin:Show()
+
+        if i > 1 then
+            local prev = pts[i - 1]
+            local x1, y1 = prev.u * cw, -prev.v * ch
+            local dx, dy = px - x1, py - y1
+            local dist = math_sqrt(dx * dx + dy * dy)
+            if dist >= 10 then
+                lineIdx = lineIdx + 1
+                local line = AcquireGuideLine(parent, lineIdx)
+                if line then
+                    line:SetThickness(math_max(1.5, 2.2 * scale))
+                    line:SetColorTexture(p.r, p.g, p.b, 0.65)
+                    line:SetStartPoint("TOPLEFT", parent, x1, y1)
+                    line:SetEndPoint("TOPLEFT", parent, px, py)
+                    line:Show()
+                end
+                if dist >= 36 then
+                    tickIdx = tickIdx + 1
+                    local tick = AcquireGuideTick(parent, tickIdx)
+                    if tick then
+                        local tsz = 12 * scale
+                        tick:SetSize(tsz, tsz)
+                        tick:ClearAllPoints()
+                        tick:SetPoint("CENTER", parent, "TOPLEFT", (x1 + px) * 0.5, (y1 + py) * 0.5)
+                        tick:SetVertexColor(p.r, p.g, p.b, 0.85)
+                        if tick.SetRotation then
+                            local ang = (math.atan2 or math.atan)(dy, dx) - (math.pi * 0.5)
+                            tick:SetRotation(ang)
+                        end
+                        tick:Show()
+                    end
+                end
+            end
+        end
+    end
+
+    -- Soft Mob/NPC Patrol Path Polylines (strictly filtered + hoverable tooltips)
+    if type(xg.GetPatrolPaths) == "function" then
+        local okP, patrols = pcall(xg.GetPatrolPaths, host, WM._hoverQuestID)
+        if okP and type(patrols) == "table" then
+            local hitIdx = 0
+            local hitLvl = lvl + 1
+            for i = 1, #patrols do
+                local pat = patrols[i]
+                local coords = type(pat) == "table" and pat.pts or nil
+                if type(coords) == "table" and #coords >= 4 and pat.mapID then
+                    local emph = (pat.active or pat.hovered) and true or false
+                    local isNpc = (pat.role == 2)
+                    local pr = isNpc and 0.32 or 1.00
+                    local pg = isNpc and 0.84 or 0.78
+                    local pb = isNpc and 1.00 or 0.22
+                    local pa = emph and 0.88 or 0.52
+                    local thick = emph and math_max(2.0, 2.6 * scale) or math_max(1.4, 1.8 * scale)
+
+                    local segList = gr.byNpc[pat.npcID]
+                    if not segList then
+                        segList = {}
+                        gr.byNpc[pat.npcID] = segList
+                    end
+
+                    local function addSeg(x1, y1, x2, y2)
+                        lineIdx = lineIdx + 1
+                        local line = AcquireGuideLine(parent, lineIdx)
+                        if line then
+                            line:SetThickness(thick)
+                            line:SetColorTexture(pr, pg, pb, pa)
+                            line:SetStartPoint("TOPLEFT", parent, x1, y1)
+                            line:SetEndPoint("TOPLEFT", parent, x2, y2)
+                            line:Show()
+                            segList[#segList + 1] = line
+                        end
+                        hitIdx = hitIdx + 1
+                        local hit = AcquirePatrolHit(parent, hitIdx)
+                        if hit then
+                            hit:SetSize(16 * scale, 16 * scale)
+                            hit:SetFrameLevel(hitLvl)
+                            hit:ClearAllPoints()
+                            hit:SetPoint("CENTER", parent, "TOPLEFT", (x1 + x2) * 0.5, (y1 + y2) * 0.5)
+                            hit._patrol = pat
+                            hit._r, hit._g, hit._b = pr, pg, pb
+                            hit._baseAlpha = pa
+                            hit._baseThick = thick
+                            hit:Show()
+                        end
+                    end
+
+                    local firstX, firstY
+                    local prevX, prevY
+                    for j = 1, #coords, 2 do
+                        local cx, cy = coords[j], coords[j + 1]
+                        if cx and cy then
+                            local u, v = Geometry.Convert(pat.mapID, host, cx / 100, cy / 100)
+                            if u and v and u >= 0 and u <= 1 and v >= 0 and v <= 1 then
+                                local sx, sy = u * cw, -v * ch
+                                if not firstX then
+                                    firstX, firstY = sx, sy
+                                end
+                                if prevX and prevY then
+                                    local dx, dy = sx - prevX, sy - prevY
+                                    if (dx * dx + dy * dy) >= 16 then
+                                        addSeg(prevX, prevY, sx, sy)
+                                        prevX, prevY = sx, sy
+                                    end
+                                else
+                                    prevX, prevY = sx, sy
+                                end
+                            end
+                        end
+                    end
+                    if firstX and firstY and prevX and prevY then
+                        local ldx, ldy = firstX - prevX, firstY - prevY
+                        local ldist = math_sqrt(ldx * ldx + ldy * ldy)
+                        if ldist >= 4 and ldist <= 90 then
+                            addSeg(prevX, prevY, firstX, firstY)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+_G.XiusMaps = _G.XiusMaps or {}
+_G.XiusMaps.RefreshWorldPins = function()
+    if WM.RefreshPins then
+        WM.RefreshPins()
+    end
 end

@@ -12,7 +12,7 @@
 - **Movable & Resizable:** Freely move and resize the map frame to fit your UI.
 - **Battleground Support:** Automatically opens the active battleground map when inside a battleground; zooming back out returns to the satellite world map.
 - **Comprehensive Pins:** Shows flight points, boats and zeppelins (including both Menethil Harbor boats toward Hillsbrad and Dustwallow Marsh), dungeon and raid entrances, town services, shops, trainers, and vendors.
-- **Smart Click Behavior:** Left-clicking a shop or trainer locates it on the map without hijacking your route—GPS only starts on **Right-Click** or **Ctrl + Left-Click**.
+- **Smart Click Behavior:** Left-clicking a shop or trainer locates it on the map without hijacking your route. GPS starts on **Ctrl + Left-Click**.
 
 #### Side Panel & Player Tracking
 - **Searchable Four-Tab Panel:** Includes a collapsible side panel with search and four tabs: **Quests**, **Shops**, **Trainers**, and **Bosses**.
@@ -31,7 +31,7 @@
 
 #### Flight Map (`/xfm`)
 - **Complete Transit Overview:** Shows flight points, routes, boats, zeppelins, the tram, quest markers, and dungeon entrances.
-- **Optional Overlays:** Shops and trainers stay hidden unless toggled on. Supports your player arrow, coordinates, unknown flight points, and an in-flight timer.
+- **Optional Overlays:** Shops and trainers stay hidden unless toggled on. Supports your player arrow, coordinates, unknown flight points, an in-flight timer, and a Get Off button for multi-stop flights.
 
 ---
 

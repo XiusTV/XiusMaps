@@ -226,7 +226,16 @@ function Extras.Refresh(cam, vw, vh)
                 btn._range = e.raid and "Raid" or "Dungeon"
             end
             local atlasName = e.raid and "Raid" or "Dungeon"
-            if btn.tex.SetAtlas and pcall(btn.tex.SetAtlas, btn.tex, atlasName, false) and btn.tex:GetTexture() then
+            local atlasOK = false
+            if btn.tex.SetAtlas then
+                if C_Texture and C_Texture.GetAtlasInfo then
+                    local ok, info = pcall(C_Texture.GetAtlasInfo, atlasName)
+                    atlasOK = ok and type(info) == "table" and pcall(btn.tex.SetAtlas, btn.tex, atlasName, false)
+                else
+                    atlasOK = pcall(btn.tex.SetAtlas, btn.tex, atlasName, false)
+                end
+            end
+            if atlasOK and btn.tex:GetTexture() then
                 btn.tex:SetTexCoord(0, 1, 0, 1)
                 btn.tex:SetVertexColor(1, 1, 1, 1)
             else

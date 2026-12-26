@@ -10,6 +10,7 @@ local _, ns = ...
 local type = type
 local pairs = pairs
 local pcall = pcall
+local wipe = wipe
 local math_abs = math.abs
 local math_max = math.max
 local math_min = math.min
@@ -34,15 +35,25 @@ local AUTO_FILL = 0.55
 
 local caveLayer
 local dimTex
+local dimAlpha = 0
 local caveFrames = {}
 local cityWMOFrames = {}
 local caveWMOFrames = {}
 local worldWMOFrames = {}
+local shownCity = {}
+local shownCave = {}
+local shownCaveTile = {}
+local shownWorld = {}
 local worldByCont = nil
 local perYardCache = {}
 local baseGroups = nil
 local hookedOnShow = false
 local inAutoZoom = false
+
+local function Smooth(t)
+    t = math_max(0, math_min(1, t))
+    return t * t * (3 - 2 * t)
+end
 
 local function GetBaseName(name)
     if type(name) ~= "string" then
@@ -78,7 +89,13 @@ local function EnsureCaveLayer(pinParent)
     if not pinParent then
         return nil
     end
-    local root = (pinParent.GetParent and pinParent:GetParent()) or pinParent
+    local canvas = WorldMapFrame and WorldMapFrame.GetCanvas and WorldMapFrame:GetCanvas()
+    -- Satellite pins sit on the painted map, so caves use that map. The classic
+    -- map has no painted layer, so caves sit directly on the Blizzard canvas.
+    local root = pinParent
+    if pinParent ~= canvas then
+        root = (pinParent.GetParent and pinParent:GetParent()) or pinParent
+    end
     if not root then
         return nil
     end
@@ -95,7 +112,7 @@ local function EnsureCaveLayer(pinParent)
         caveLayer:SetParent(root)
         caveLayer:SetAllPoints(root)
     end
-    local targetLevel = math_max(1, (pinParent:GetFrameLevel() or 8) - 2)
+    local targetLevel = math_max(1, (pinParent:GetFrameLevel() or 8) - 1)
     if caveLayer:GetFrameLevel() ~= targetLevel then
         caveLayer:SetFrameLevel(targetLevel)
     end
@@ -201,6 +218,10 @@ local function LayoutWMOFrame(f, entry, host, cw, ch, alpha)
     if not texList then
         return
     end
+    local wantLevel = caveLayer:GetFrameLevel() + 1
+    if f:GetFrameLevel() ~= wantLevel then
+        f:SetFrameLevel(wantLevel)
+    end
     local cont = entry[1]
     if f._lastHost ~= host or f._lastCW ~= cw or f._lastCH ~= ch then
         local ku, kv = PerYard(cont, host)
@@ -226,10 +247,13 @@ local function LayoutWMOFrame(f, entry, host, cw, ch, alpha)
         f._lastCW = cw
         f._lastCH = ch
     end
-    for i = 1, #texList do
-        texList[i].tex:SetAlpha(alpha)
+    if not f._alpha or math_abs(f._alpha - alpha) > 0.005 then
+        f._alpha = alpha
+        f:SetAlpha(alpha)
     end
-    f:Show()
+    if not f:IsShown() then
+        f:Show()
+    end
 end
 
 local function GetOrCreateCaveFrame(id, cave)
@@ -274,12 +298,28 @@ local function GetOrCreateCaveFrame(id, cave)
     return f
 end
 
-local function HideCache(cache)
-    for _, f in pairs(cache) do
-        if f then
+local function HideUnshown(cache, shown)
+    for k, f in pairs(cache) do
+        if f and not shown[k] and f:IsShown() then
             f:Hide()
         end
     end
+end
+
+local function HideCache(cache)
+    for _, f in pairs(cache) do
+        if f and f:IsShown() then
+            f:Hide()
+        end
+    end
+end
+
+local function FocusFor(l, r, t, b, vCX, vCY, vHW, vHH, alpha)
+    if vHW <= 0 or vHH <= 0 then
+        return alpha
+    end
+    local off = math_max(math_abs((l + r) * 0.5 - vCX) / vHW, math_abs((t + b) * 0.5 - vCY) / vHH)
+    return alpha * (1 - Smooth((off - 0.35) / 0.45))
 end
 
 local function PlayerCaveID()
@@ -295,23 +335,24 @@ local function PlayerCaveID()
 end
 
 function WM.UpdateOverlays(parent, map, host, cw, ch, zoom, _)
-    HideCache(caveFrames)
-    HideCache(cityWMOFrames)
-    HideCache(caveWMOFrames)
-    HideCache(worldWMOFrames)
-    if dimTex then
-        dimTex:Hide()
-    end
     local db = ns.GetDB()
     local w = db.world
-    if not (w and w.enabled ~= false and map and host) then
+    if not (w and map and host) then
+        HideCache(caveFrames)
+        HideCache(cityWMOFrames)
+        HideCache(caveWMOFrames)
+        HideCache(worldWMOFrames)
+        if dimTex and dimTex:IsShown() then
+            dimTex:Hide()
+            dimAlpha = 0
+        end
         return
     end
     local layer = EnsureCaveLayer(parent)
     if not layer then
         return
     end
-    local container = map.GetCanvasContainer and map:GetCanvasContainer()
+    local container = map and map.GetCanvasContainer and map:GetCanvasContainer()
     if not container then
         return
     end
@@ -320,7 +361,17 @@ function WM.UpdateOverlays(parent, map, host, cw, ch, zoom, _)
     local vh = Safe.Height(container, MAP_H)
     local invVW = 1 / math_max(1, vw)
     local invVH = 1 / math_max(1, vh)
-    local maxAlpha = 0
+    local vL, vT, vR, vB = Geometry.View(map)
+    local vCX, vCY = (vL + vR) * 0.5, (vT + vB) * 0.5
+    local vHW, vHH = (vR - vL) * 0.5, (vB - vT) * 0.5
+    local padW, padH = (vR - vL) * 0.1, (vB - vT) * 0.1
+    local cL, cT, cR, cB = vL - padW, vT - padH, vR + padW, vB + padH
+    local focus = 0
+
+    wipe(shownCity)
+    wipe(shownCave)
+    wipe(shownCaveTile)
+    wipe(shownWorld)
 
     local pMap
     if C_Map and C_Map.GetBestMapForUnit then
@@ -333,26 +384,31 @@ function WM.UpdateOverlays(parent, map, host, cw, ch, zoom, _)
     if type(ns.CityInteriors) == "table" then
         for cityID, entry in pairs(ns.CityInteriors) do
             local l, r, t, b = RectOnHost(entry[1], entry[2], entry[3], entry[4], entry[5], host)
-            if l and r >= -0.1 and l <= 1.1 and b >= -0.1 and t <= 1.1 then
+            if l and r >= cL and l <= cR and b >= cT and t <= cB then
                 local viewShare = math_max(((r - l) * cw * scale) * invVW, ((b - t) * ch * scale) * invVH)
                 local alpha
                 if pMap == cityID and viewShare >= CITY_FADE_START then
                     alpha = 1.0
                 elseif viewShare >= CITY_FADE_START then
-                    alpha = math_max(0, math_min(1, (viewShare - CITY_FADE_START) / CITY_FADE_SPAN))
+                    alpha = Smooth((viewShare - CITY_FADE_START) / CITY_FADE_SPAN)
                 end
                 if alpha and alpha > 0.01 then
+                    shownCity[cityID] = true
                     local cf = GetOrCreateWMOFrame(cityWMOFrames, cityID, entry)
                     LayoutWMOFrame(cf, entry, host, cw, ch, alpha)
                 end
             end
         end
     end
+    HideUnshown(cityWMOFrames, shownCity)
 
     if w.showCaves == false then
-        if maxAlpha > 0.01 and dimTex then
-            dimTex:SetAlpha(maxAlpha * 0.48)
-            dimTex:Show()
+        HideCache(caveFrames)
+        HideCache(caveWMOFrames)
+        HideCache(worldWMOFrames)
+        if dimTex and dimTex:IsShown() then
+            dimTex:Hide()
+            dimAlpha = 0
         end
         return
     end
@@ -376,63 +432,81 @@ function WM.UpdateOverlays(parent, map, host, cw, ch, zoom, _)
         local wmoEntry = caveWMOs and caveWMOs[pickID] or nil
         if wmoEntry then
             local l, r, t, b = RectOnHost(wmoEntry[1], wmoEntry[2], wmoEntry[3], wmoEntry[4], wmoEntry[5], host)
-            if l and r >= -0.1 and l <= 1.1 and b >= -0.1 and t <= 1.1 then
+            if l and r >= cL and l <= cR and b >= cT and t <= cB then
                 local viewShare = math_max(((r - l) * cw * scale) * invVW, ((b - t) * ch * scale) * invVH)
                 local alpha
                 if pickID == pCave and viewShare >= FADE_START then
                     alpha = 1.0
                 elseif viewShare >= FADE_START then
-                    alpha = math_max(0, math_min(1, (viewShare - FADE_START) / FADE_SPAN))
+                    alpha = Smooth((viewShare - FADE_START) / FADE_SPAN)
                 end
                 if alpha and alpha > 0.01 then
+                    shownCave[pickID] = true
                     local cf = GetOrCreateWMOFrame(caveWMOFrames, pickID, wmoEntry)
                     LayoutWMOFrame(cf, wmoEntry, host, cw, ch, alpha)
-                    if alpha > maxAlpha then
-                        maxAlpha = alpha
+                    local f = FocusFor(l, r, t, b, vCX, vCY, vHW, vHH, alpha)
+                    if f > focus then
+                        focus = f
                     end
                 end
             end
         elseif cave then
             local l, r, t, b = RectOnHost(cave[2], cave[5], cave[6], cave[3], cave[4], host)
-            if l and r >= -0.1 and l <= 1.1 and b >= -0.1 and t <= 1.1 then
+            if l and r >= cL and l <= cR and b >= cT and t <= cB then
                 local viewShare = math_max(((r - l) * cw * scale) * invVW, ((b - t) * ch * scale) * invVH)
                 local alpha
                 if pickID == pCave and viewShare >= FADE_START then
                     alpha = 1.0
                 elseif viewShare >= FADE_START then
-                    alpha = math_max(0, math_min(1, (viewShare - FADE_START) / FADE_SPAN))
+                    alpha = Smooth((viewShare - FADE_START) / FADE_SPAN)
                 end
                 if alpha and alpha > 0.01 then
-                    if alpha > maxAlpha then
-                        maxAlpha = alpha
-                    end
                     local cf = GetOrCreateCaveFrame(pickID, cave)
-                    if not cf._mask then
-                        cf:Hide()
-                    else
-                    local fw = (r - l) * cw
-                    local fh = (b - t) * ch
-                    cf:ClearAllPoints()
-                    cf:SetAllPoints(layer)
-                    cf._mask:ClearAllPoints()
-                    cf._mask:SetPoint("TOPLEFT", layer, "TOPLEFT", l * cw, -t * ch)
-                    cf._mask:SetSize(fw, fh)
-                    local texList = cf._tiles
-                    for i = 1, #texList do
-                        local td = texList[i]
-                        td.tex:ClearAllPoints()
-                        td.tex:SetPoint("TOPLEFT", layer, "TOPLEFT", (l + td.u0 * (r - l)) * cw, -(t + td.v0 * (b - t)) * ch)
-                        td.tex:SetSize((td.u1 - td.u0) * fw + 0.5, (td.v1 - td.v0) * fh + 0.5)
-                        td.tex:SetAlpha(alpha)
-                    end
-                    cf:Show()
+                    if cf._mask then
+                        shownCaveTile[pickID] = true
+                        local wantLevel = layer:GetFrameLevel() + 1
+                        if cf:GetFrameLevel() ~= wantLevel then
+                            cf:SetFrameLevel(wantLevel)
+                        end
+                        if cf._lastHost ~= host or cf._lastCW ~= cw or cf._lastCH ~= ch then
+                            local fw = (r - l) * cw
+                            local fh = (b - t) * ch
+                            cf:ClearAllPoints()
+                            cf:SetAllPoints(layer)
+                            cf._mask:ClearAllPoints()
+                            cf._mask:SetPoint("TOPLEFT", layer, "TOPLEFT", l * cw, -t * ch)
+                            cf._mask:SetSize(fw, fh)
+                            local texList = cf._tiles
+                            for i = 1, #texList do
+                                local td = texList[i]
+                                td.tex:ClearAllPoints()
+                                td.tex:SetPoint("TOPLEFT", layer, "TOPLEFT", (l + td.u0 * (r - l)) * cw, -(t + td.v0 * (b - t)) * ch)
+                                td.tex:SetSize((td.u1 - td.u0) * fw + 0.5, (td.v1 - td.v0) * fh + 0.5)
+                            end
+                            cf._lastHost = host
+                            cf._lastCW = cw
+                            cf._lastCH = ch
+                        end
+                        if not cf._alpha or math_abs(cf._alpha - alpha) > 0.005 then
+                            cf._alpha = alpha
+                            cf:SetAlpha(alpha)
+                        end
+                        if not cf:IsShown() then
+                            cf:Show()
+                        end
+                        local f = FocusFor(l, r, t, b, vCX, vCY, vHW, vHH, alpha)
+                        if f > focus then
+                            focus = f
+                        end
                     end
                 end
             end
         end
     end
+    HideUnshown(caveWMOFrames, shownCave)
+    HideUnshown(caveFrames, shownCaveTile)
 
-    -- 3. World Mines, Crypts, Hives & Tunnels — transparent WMO minimap interiors
+    -- 3. World Mines, Crypts, Hives & Tunnels — viewport-culled across both continents
     if type(ns.WorldInteriors) == "table" then
         if not worldByCont then
             worldByCont = { [0] = {}, [1] = {} }
@@ -444,40 +518,25 @@ function WM.UpdateOverlays(parent, map, host, cw, ch, zoom, _)
                 end
             end
         end
-        local contIdx = Geometry.ContinentIndexForHost and Geometry.ContinentIndexForHost(host)
-        local bucket = contIdx and worldByCont[contIdx]
-        if bucket then
-            for i = 1, #bucket do
-                local item = bucket[i]
-                local entry = item.entry
-                local l, r, t, b = RectOnHost(entry[1], entry[2], entry[3], entry[4], entry[5], host)
-                if l and r >= -0.08 and l <= 1.08 and b >= -0.08 and t <= 1.08 then
-                    local viewShare = math_max(((r - l) * cw * scale) * invVW, ((b - t) * ch * scale) * invVH)
-                    if viewShare >= FADE_START then
-                        local alpha = math_max(0, math_min(1, (viewShare - FADE_START) / FADE_SPAN))
-                        if alpha > 0.01 then
-                            local cf = GetOrCreateWMOFrame(worldWMOFrames, item.idx, entry)
-                            LayoutWMOFrame(cf, entry, host, cw, ch, alpha)
-                            if alpha > maxAlpha then
-                                maxAlpha = alpha
-                            end
-                        end
-                    end
-                end
-            end
-        else
-            for idx = 1, #ns.WorldInteriors do
-                local entry = ns.WorldInteriors[idx]
-                local l, r, t, b = RectOnHost(entry[1], entry[2], entry[3], entry[4], entry[5], host)
-                if l and r >= -0.08 and l <= 1.08 and b >= -0.08 and t <= 1.08 then
-                    local viewShare = math_max(((r - l) * cw * scale) * invVW, ((b - t) * ch * scale) * invVH)
-                    if viewShare >= FADE_START then
-                        local alpha = math_max(0, math_min(1, (viewShare - FADE_START) / FADE_SPAN))
-                        if alpha > 0.01 then
-                            local cf = GetOrCreateWMOFrame(worldWMOFrames, idx, entry)
-                            LayoutWMOFrame(cf, entry, host, cw, ch, alpha)
-                            if alpha > maxAlpha then
-                                maxAlpha = alpha
+        for contIdx = 0, 1 do
+            local bucket = worldByCont[contIdx]
+            if bucket then
+                for i = 1, #bucket do
+                    local item = bucket[i]
+                    local entry = item.entry
+                    local l, r, t, b = RectOnHost(entry[1], entry[2], entry[3], entry[4], entry[5], host)
+                    if l and r >= cL and l <= cR and b >= cT and t <= cB then
+                        local viewShare = math_max(((r - l) * cw * scale) * invVW, ((b - t) * ch * scale) * invVH)
+                        if viewShare >= FADE_START then
+                            local alpha = Smooth((viewShare - FADE_START) / FADE_SPAN)
+                            if alpha > 0.01 then
+                                shownWorld[item.idx] = true
+                                local cf = GetOrCreateWMOFrame(worldWMOFrames, item.idx, entry)
+                                LayoutWMOFrame(cf, entry, host, cw, ch, alpha)
+                                local f = FocusFor(l, r, t, b, vCX, vCY, vHW, vHH, alpha)
+                                if f > focus then
+                                    focus = f
+                                end
                             end
                         end
                     end
@@ -485,19 +544,38 @@ function WM.UpdateOverlays(parent, map, host, cw, ch, zoom, _)
             end
         end
     end
+    HideUnshown(worldWMOFrames, shownWorld)
 
-    if maxAlpha > 0.01 and dimTex then
-        dimTex:SetAlpha(maxAlpha * 0.48)
-        dimTex:Show()
+    if dimTex then
+        local wantDim = focus * 0.45
+        if wantDim > 0.01 then
+            if math_abs(dimAlpha - wantDim) > 0.005 then
+                dimAlpha = wantDim
+                dimTex:SetAlpha(wantDim)
+            end
+            if not dimTex:IsShown() then
+                dimTex:Show()
+            end
+        elseif dimTex:IsShown() then
+            dimTex:Hide()
+            dimAlpha = 0
+        end
     end
 end
 
+local caveZoomPending = false
+
 local function AutoZoomIfInCave()
+    if InCombatLockdown and InCombatLockdown() then
+        caveZoomPending = true
+        return
+    end
+    caveZoomPending = false
     if inAutoZoom or not (WorldMapFrame and WorldMapFrame:IsShown()) then
         return
     end
     local db = ns.GetDB()
-    if not (db.world and db.world.enabled ~= false and db.world.showCaves ~= false) then
+    if not (db.world and db.world.showCaves ~= false) then
         return
     end
     local caveID = PlayerCaveID()
@@ -573,13 +651,20 @@ local function HookWorldMap()
         return
     end
     hookedOnShow = true
-    WorldMapFrame:HookScript("OnShow", AutoZoomIfInCave)
+    ns.AfterWorldMapShow(AutoZoomIfInCave)
 end
 
 local loader = CreateFrame("Frame")
 loader:RegisterEvent("PLAYER_LOGIN")
 loader:RegisterEvent("ADDON_LOADED")
+loader:RegisterEvent("PLAYER_REGEN_ENABLED")
 loader:SetScript("OnEvent", function(self, event, name)
+    if event == "PLAYER_REGEN_ENABLED" then
+        if caveZoomPending then
+            AutoZoomIfInCave()
+        end
+        return
+    end
     if event == "PLAYER_LOGIN" or name == "Blizzard_WorldMap" then
         HookWorldMap()
         if hookedOnShow then

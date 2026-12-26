@@ -229,6 +229,30 @@ function TileEngine.GetViewMode()
     return state.viewMode
 end
 
+function TileEngine.UsesPainted()
+    return state.usePainted and true or false
+end
+
+local function ParchmentWanted()
+    local db = ns.flightDB
+    return db and db.seaStyle == "parchment"
+end
+
+local function NativePosToCanvas(mapIndex, yardWx, yardWy)
+    if not (C_Map and C_Map.GetMapPosFromWorldPos and CreateVector2D and state.displayMapID) then
+        return nil, nil
+    end
+    local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, mapIndex or 0, CreateVector2D(yardWx, yardWy), state.displayMapID)
+    if not ok or not pos or Safe.IsSecret(pos) then
+        return nil, nil
+    end
+    local mx, my = Safe.XY(pos)
+    if not (mx and my) then
+        return nil, nil
+    end
+    return mx * state.baseW, my * state.baseH, mx, my
+end
+
 function TileEngine.Preload()
     if state.preloadDone or not UIParent then
         return
@@ -530,6 +554,15 @@ function TileEngine.SetMap(uiMapID, viewMode)
         return true
     end
 
+    -- Parchment uses the client's own flight-map art. Painted mode stays on the satellite canvas.
+    if ParchmentWanted() then
+        local artMap = (mode == "world") and WORLD_MAP_ID or uiMapID
+        state.displayMapID = artMap
+        SetupNativeOutland(artMap)
+        TileEngine.ApplySeaStyle()
+        return true
+    end
+
     -- Azeroth (Eastern Kingdoms / Kalimdor / World): unified 1500x1000 blue WG
     -- world map with coastline-masked multi-LOD continent land tiles on top.
     state.usePainted = true
@@ -587,6 +620,10 @@ function TileEngine.WorldToCanvas(mapIndex, u, v)
     if not (u and v) then
         return nil, nil
     end
+    if not state.usePainted then
+        -- Stitch yards use the same axes as the painted canvas: yard x = -v, yard y = -u.
+        return NativePosToCanvas(mapIndex or 0, -v, -u)
+    end
     -- Continent-level canvas: project stitch yards into the active layer only.
     local L = state.contLayer
     if state.viewMode == "continent" and L then
@@ -629,6 +666,9 @@ function TileEngine.ProjectTaxiNodeToCanvas(u, v, continentMapID, canvasMapID)
     local srcID = continentMapID or state.continentID
     local contBase = Data.CONTINENTS[srcID]
     if not state.usePainted or (contBase and contBase.notOnAzeroth) then
+        if srcID and state.displayMapID and srcID ~= state.displayMapID then
+            return TileEngine.ZonePosToCanvas(srcID, u, v)
+        end
         return u * state.baseW, v * state.baseH, u, v
     end
 
@@ -959,6 +999,13 @@ function TileEngine.ApplySeaStyle()
         end
         if state.wgBaseTex then
             state.wgBaseTex:Hide()
+        end
+        if state.bgTex then
+            if style == "parchment" then
+                state.bgTex:SetColorTexture(0.72, 0.62, 0.42, 1)
+            else
+                state.bgTex:SetColorTexture(0.05, 0.09, 0.13, 1)
+            end
         end
         return
     end

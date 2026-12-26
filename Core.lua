@@ -29,6 +29,45 @@ ns.Dungeon = {}
 ns.Flight = {}
 ns.Options = {}
 
+-- HookScript on the world map taints the frame. A later pin refresh, including
+-- the one that can happen when combat starts, then blocks SetPassThroughButtons.
+-- These run after the map's own show and hide, and leave the map frame alone.
+function ns.AfterWorldMapShow(callback)
+    local map = _G.WorldMapFrame
+    if type(callback) ~= "function" then
+        return false
+    end
+    if map and type(map.OnShow) == "function" and type(hooksecurefunc) == "function" then
+        hooksecurefunc(map, "OnShow", callback)
+        return true
+    end
+    if EventRegistry and type(EventRegistry.RegisterCallback) == "function" then
+        EventRegistry:RegisterCallback("WorldMapOnShow", function()
+            callback()
+        end, ns)
+        return true
+    end
+    return false
+end
+
+function ns.AfterWorldMapHide(callback)
+    local map = _G.WorldMapFrame
+    if type(callback) ~= "function" then
+        return false
+    end
+    if map and type(map.OnHide) == "function" and type(hooksecurefunc) == "function" then
+        hooksecurefunc(map, "OnHide", callback)
+        return true
+    end
+    if EventRegistry and type(EventRegistry.RegisterCallback) == "function" then
+        EventRegistry:RegisterCallback("WorldMapOnHide", function()
+            callback()
+        end, ns)
+        return true
+    end
+    return false
+end
+
 local Safe = ns.Safe
 local Data = ns.Data
 local Theme = ns.Theme
@@ -37,6 +76,7 @@ Data.DEFAULTS = {
     world = {
         enabled = true,
         showFlights = true,
+        showFlightPaths = true,
         showTransit = true,
         showTransitPaths = false,
         showPortals = true,
@@ -71,6 +111,7 @@ Data.DEFAULTS = {
         pos = nil,
         flightTimes = {},
         flightTimerPos = nil,
+        getOffPos = nil,
         activeFlight = nil,
         seaStyle = "painted",
         showSeaDecor = false,
@@ -743,11 +784,45 @@ SlashCmdList.XIUSMAPS = function(msg)
         if ns.WorldMap and ns.WorldMap.ToggleSearch then
             ns.WorldMap.ToggleSearch()
         end
+    elseif arg == "mem" or arg == "memory" then
+        if UpdateAddOnMemoryUsage and GetAddOnMemoryUsage then
+            UpdateAddOnMemoryUsage()
+            local beforeKB = GetAddOnMemoryUsage(addonName) or 0
+            local luaBefore = collectgarbage and collectgarbage("count") or 0
+            if collectgarbage then
+                collectgarbage("collect")
+            end
+            UpdateAddOnMemoryUsage()
+            local afterKB = GetAddOnMemoryUsage(addonName) or 0
+            local luaAfter = collectgarbage and collectgarbage("count") or 0
+            local function countEntries(tbl)
+                if type(tbl) ~= "table" then return 0 end
+                local n = 0
+                for _ in pairs(tbl) do n = n + 1 end
+                return n
+            end
+            ns.Print(string.format(
+                "Memory: %.2f MB (after GC: %.2f MB, freed %.1f KB) | Lua total: %.1f -> %.1f MB",
+                beforeKB / 1024, afterKB / 1024, beforeKB - afterKB, luaBefore / 1024, luaAfter / 1024
+            ))
+            local cat = ns.ServiceCatalog
+            ns.Print(string.format(
+                "Datasets: Shops=%d Trainers=%d WorldInt=%d CityInt=%d CaveInt=%d ParchRoutes=%d ParchStops=%d LandTiles=%d",
+                cat and countEntries(cat.shops) or 0,
+                cat and countEntries(cat.trainers) or 0,
+                countEntries(ns.WorldInteriors),
+                countEntries(ns.CityInteriors),
+                countEntries(ns.CaveInteriors),
+                countEntries(ns.ParchmentRoutes),
+                countEntries(ns.ParchmentStops),
+                countEntries(ns.LandTiles)
+            ))
+        end
     else
         if ns.Options and ns.Options.Open then
             ns.Options.Open()
         else
-            ns.Print("Commands: /xmaps [dungeon|flight|world|reset], /xdmap, /xfm")
+            ns.Print("Commands: /xmaps [dungeon|flight|world|mem|reset], /xdmap, /xfm")
         end
     end
 end

@@ -23,7 +23,8 @@ ns.DungeonEntrances = {
 [2959]={c=0,x=216.7,y=316.7,lo=28,hi=33},
 [2970]={c=0,x=-12362.5,y=888.0,lo=35,hi=42},
 [2974]={c=1,x=4250.0,y=-5283.3,lo=55,hi=60},
-[2981]={c=1,x=5545.0,y=-4035.0,raid=true,lo=60,hi=60},
+-- Mount Hyjal entrance sits on the marked slope just right of the gate, 89.61, 32.24 on map 2482.
+[2981]={c=1,x=5558.0,y=-4035.0,raid=true,lo=60,hi=60,map=2482,u=0.8961,v=0.3224},
 [2994]={c=1,x=-2650.0,y=-5050.0,lo=48,hi=53},
 [2998]={c=0,x=-3816.7,y=-1983.3,lo=24,hi=29},
 [2999]={c=0,x=1650.0,y=250.0,lo=15,hi=20},
