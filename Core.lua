@@ -53,8 +53,27 @@ local function FireWorldMapCallbacks(list, isShow)
         end
         wmLastHideT = now
     end
+    local debugTiming = isShow and _G.XiusCore and _G.XiusCore.debugMode and _G.debugprofilestop
+    local t0 = debugTiming and _G.debugprofilestop() or nil
     for i = 1, #list do
-        pcall(list[i])
+        local entry = list[i]
+        local fn = type(entry) == "table" and entry.fn or entry
+        if debugTiming then
+            local ct0 = _G.debugprofilestop()
+            local ok, err = pcall(fn)
+            local dt = _G.debugprofilestop() - ct0
+            local lbl = (type(entry) == "table" and entry.label) or ("cb#" .. i)
+            if not ok then
+                print(string.format("|cffFF4444XiusMaps:|r   AfterWorldMapShow[%s] ERROR: %s", lbl, tostring(err)))
+            elseif dt >= 2.0 then
+                print(string.format("|cffFFD100XiusMaps:|r   AfterWorldMapShow[%s]: %.2f ms", lbl, dt))
+            end
+        else
+            pcall(fn)
+        end
+    end
+    if t0 and _G.debugprofilestop then
+        print(string.format("|cffFFD100XiusMaps:|r AfterWorldMapShow (%d cbs): %.2f ms", #list, _G.debugprofilestop() - t0))
     end
 end
 
@@ -92,12 +111,15 @@ local function EnsureWorldMapHooks()
     end
 end
 
-function ns.AfterWorldMapShow(callback)
+function ns.AfterWorldMapShow(callback, label)
     if type(callback) ~= "function" then
         return false
     end
     EnsureWorldMapHooks()
-    wmShowCbs[#wmShowCbs + 1] = callback
+    wmShowCbs[#wmShowCbs + 1] = {
+        fn = callback,
+        label = (type(label) == "string" and label ~= "") and label or ("cb#" .. (#wmShowCbs + 1)),
+    }
     return wmHooksInstalled
 end
 

@@ -651,7 +651,7 @@ local function HookWorldMap()
         return
     end
     hookedOnShow = true
-    ns.AfterWorldMapShow(AutoZoomIfInCave)
+    ns.AfterWorldMapShow(AutoZoomIfInCave, "WorldOverlays:AutoZoomIfInCave")
 end
 
 local loader = CreateFrame("Frame")

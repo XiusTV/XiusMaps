@@ -328,7 +328,8 @@ local function Row(index)
         end
         SetQuestTracked(questID, self:GetChecked() and true or false)
         self:SetChecked(IsQuestTracked(questID) and true or false)
-        WM.RefreshQuestPane()
+        state.paneDirty = true
+        WM.RefreshQuestPane(true)
     end)
     track:SetScript("OnEnter", function(self)
         if not GameTooltip then
@@ -350,6 +351,14 @@ local function Row(index)
     icon:SetSize(16, 16)
     icon:SetPoint("LEFT", 2, 0)
     row.icon = icon
+    local tag = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    tag:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+    tag:SetJustifyH("RIGHT")
+    if tag.SetWordWrap then
+        tag:SetWordWrap(false)
+    end
+    tag:Hide()
+    row.tag = tag
     local text = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     text:SetPoint("LEFT", 20, 0)
     text:SetPoint("RIGHT", -2, 0)
@@ -394,7 +403,8 @@ local function Row(index)
         if self.toggleKey then
             local closed = DB().paneClosed
             closed[self.toggleKey] = not closed[self.toggleKey]
-            WM.RefreshQuestPane()
+            state.paneDirty = true
+            WM.RefreshQuestPane(true)
             return
         end
         local ctrlLeft = button == "LeftButton" and IsControlKeyDown and IsControlKeyDown()
@@ -446,7 +456,7 @@ local function Row(index)
     return row
 end
 
-local function AddRow(y, text, color, icon, toggleKey, questID, mapID, x, yPos, title, bossIndex, style)
+local function AddRow(y, text, color, icon, toggleKey, questID, mapID, x, yPos, title, bossIndex, style, statusTag)
     state.used = state.used + 1
     local row = Row(state.used)
     local kind = LIST_ROW[style] and style or "quest"
@@ -468,15 +478,30 @@ local function AddRow(y, text, color, icon, toggleKey, questID, mapID, x, yPos, 
     end
     local iconLeft = trackable and 18 or 2
     local textLeft = trackable and 36 or 20
+    row.text:ClearAllPoints()
     if icon then
         row.icon:ClearAllPoints()
         row.icon:SetPoint("LEFT", iconLeft, 0)
         row.icon:SetTexture(icon)
         row.icon:Show()
-        row.text:SetPoint("LEFT", textLeft, 0)
+        row.text:SetPoint("LEFT", row, "LEFT", textLeft, 0)
     else
         row.icon:Hide()
-        row.text:SetPoint("LEFT", trackable and 20 or 8, 0)
+        row.text:SetPoint("LEFT", row, "LEFT", trackable and 20 or 8, 0)
+    end
+    if row.tag then
+        if statusTag and statusTag ~= "" then
+            ApplyListFont(row.tag, LIST_FONT[kind])
+            row.tag:SetText(statusTag)
+            row.tag:Show()
+            row.text:SetPoint("RIGHT", row.tag, "LEFT", -4, 0)
+        else
+            row.tag:SetText("")
+            row.tag:Hide()
+            row.text:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+        end
+    else
+        row.text:SetPoint("RIGHT", row, "RIGHT", -2, 0)
     end
     row.toggleKey = toggleKey
     row.questID = questID
@@ -635,17 +660,20 @@ local function BuildQuests()
             if open then
                 local title = q.level and string_format("[%d] %s", q.level, q.title) or q.title
                 local rowCol = GOLD
+                local statusTag = nil
                 if q.failed then
-                    title = title .. " |cffFF3333(Failed)|r"
+                    statusTag = "|cffFF3333(Failed)|r"
                     rowCol = FAIL_COL
                 elseif q.complete then
-                    title = title .. " |cff33FF33(Complete)|r"
+                    statusTag = "|cff33FF33(Complete)|r"
                     rowCol = OK
                 end
                 local icon = q.complete and "Interface\\GossipFrame\\ActiveQuestIcon" or "Interface\\GossipFrame\\AvailableQuestIcon"
-                y = y + AddRow(y, title, rowCol, icon, nil, q.questID, nil, nil, nil, q.title, nil, "quest")
-                for _, obj in ipairs(q.objectives) do
-                    y = y + AddRow(y, obj, q.failed and FAIL_COL or (q.complete and OK or DIM), nil, nil, nil, nil, nil, nil, nil, nil, "objective")
+                y = y + AddRow(y, title, rowCol, icon, nil, q.questID, nil, nil, nil, q.title, nil, "quest", statusTag)
+                if not q.complete or q.failed then
+                    for _, obj in ipairs(q.objectives) do
+                        y = y + AddRow(y, obj, q.failed and FAIL_COL or DIM, nil, nil, nil, nil, nil, nil, nil, nil, "objective")
+                    end
                 end
                 shown = shown + 1
             end
@@ -830,7 +858,7 @@ local function UpdateQuestCount()
     end
 end
 
-function WM.RefreshQuestPane()
+function WM.RefreshQuestPane(force)
     if not state.panel then
         return
     end
@@ -843,6 +871,16 @@ function WM.RefreshQuestPane()
     if not FrameShown(state.panel, true) then
         return
     end
+    local db = DB()
+    local sig = tostring(state.tab or "quests") .. "|" .. tostring(state.query or "")
+        .. "|" .. tostring(db.shopGroup or "") .. "|" .. tostring(db.trainerGroup or "")
+        .. "|" .. tostring(state.questVersion or 0)
+    if not force and not state.paneDirty and state.lastPaneSig == sig and state.used and state.used > 0 then
+        return
+    end
+    state.paneDirty = false
+    state.lastPaneSig = sig
+    local t0 = (_G.XiusCore and _G.XiusCore.debugMode and _G.debugprofilestop) and _G.debugprofilestop() or nil
     HideRows()
     local height = 20
     if state.tab == "shops" then
@@ -879,6 +917,9 @@ function WM.RefreshQuestPane()
         if btn.line then
             btn.line:SetShown(on)
         end
+    end
+    if t0 and _G.debugprofilestop then
+        print(string_format("|cffFFD100XiusMaps:|r RefreshQuestPane(%s): %.2f ms", tostring(state.tab), _G.debugprofilestop() - t0))
     end
 end
 
@@ -3354,7 +3395,7 @@ local function Build()
         else
             SetMapChromeShown(true)
         end
-    end)
+    end, "WorldQuestPane:SuiteTab")
 
     local suiteLib = _G.XiusCoreSettingsLib or _G.XiusUISettingsLib
     if suiteLib and suiteLib.AttachSuiteSideTabs then
@@ -3402,6 +3443,65 @@ local function Build()
     questCount:SetTextColor(0.82, 0.80, 0.72)
     state.questCount = questCount
     UpdateQuestCount()
+
+    local popOut = CreateFrame("Button", "XiusMapsWorldClassicQuestBtn", panel, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    popOut:SetSize(64, 18)
+    popOut:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -6)
+    if popOut.SetBackdrop then
+        popOut:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8X8",
+            edgeFile = "Interface\\Buttons\\WHITE8X8",
+            edgeSize = 1,
+            insets = { left = 1, right = 1, top = 1, bottom = 1 },
+        })
+        popOut:SetBackdropColor(0.14, 0.12, 0.09, 0.90)
+        popOut:SetBackdropBorderColor(0.68, 0.56, 0.30, 0.85)
+    end
+    local popHl = popOut:CreateTexture(nil, "HIGHLIGHT")
+    popHl:SetPoint("TOPLEFT", 1, -1)
+    popHl:SetPoint("BOTTOMRIGHT", -1, 1)
+    popHl:SetColorTexture(1, 0.82, 0.20, 0.18)
+    local popIcon = popOut:CreateTexture(nil, "ARTWORK")
+    popIcon:SetSize(13, 13)
+    popIcon:SetPoint("LEFT", popOut, "LEFT", 4, 0)
+    popIcon:SetTexture("Interface\\QuestFrame\\UI-QuestLog-BookIcon")
+    popIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    local popFS = popOut:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    popFS:SetPoint("LEFT", popIcon, "RIGHT", 3, 0)
+    popFS:SetPoint("RIGHT", popOut, "RIGHT", -3, 0)
+    popFS:SetJustifyH("LEFT")
+    popFS:SetTextColor(1, 0.86, 0.35)
+    popFS:SetText("Classic")
+    popOut:SetScript("OnClick", function()
+        if InCombatLockdown and InCombatLockdown() then
+            return
+        end
+        if not (WM.ClassicQuestLog and WM.ClassicQuestLog.Toggle) then
+            return
+        end
+        local selQid = state.readingQuest
+        if not selQid and C_QuestLog and C_QuestLog.GetSelectedQuest then
+            local okS, qid = pcall(C_QuestLog.GetSelectedQuest)
+            selQid = okS and Safe.Number(qid) or nil
+        end
+        WM.ClassicQuestLog.Toggle(selQid)
+    end)
+    popOut:SetScript("OnEnter", function(self)
+        if not GameTooltip then
+            return
+        end
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:SetText("Open Classic Quest Log", 1, 0.82, 0)
+        GameTooltip:AddLine("Opens the standalone double-wide Classic Quest Log.", 0.90, 0.90, 0.90, true)
+        GameTooltip:AddLine("You can also set this as default in Xius Core -> Maps.", 0.65, 0.65, 0.65, true)
+        GameTooltip:Show()
+    end)
+    popOut:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+    state.classicPopOut = popOut
 
     local search = CreateFrame("EditBox", "XiusMapsWorldPaneSearch", panel, "InputBoxTemplate")
     search:SetHeight(24)
@@ -3573,8 +3673,10 @@ local function Build()
             end
             return
         end
-        -- Show and raise the list before any visibility check. A failed check
-        -- must not leave the right slot empty.
+        if not state.readingQuest then
+            HideBlizzardQuestDetails()
+        end
+        ApplyOpen()
         if PaneShouldShow() and state.panel then
             state.panel:Show()
             if state.panel.SetAlpha then
@@ -3582,42 +3684,43 @@ local function Build()
             end
             RaiseQuestPane()
             LayoutPane()
-        end
-        if not state.readingQuest then
-            HideBlizzardQuestDetails()
-        end
-        ApplyOpen()
-        if PaneShouldShow() and state.panel then
-            RaiseQuestPane()
-            state.panel:Show()
-            LayoutPane()
             WM.RefreshQuestPane()
             SyncDefaultLog()
         end
     end
 
+    local restoreTimerQueued = false
     local function RestoreQuestPaneSoon()
         ShowQuestPane()
-        if not (C_Timer and C_Timer.After) then
+        if restoreTimerQueued or not (C_Timer and C_Timer.After) then
             return
         end
-        C_Timer.After(0, ShowQuestPane)
-        C_Timer.After(0.15, ShowQuestPane)
-        C_Timer.After(0.35, ShowQuestPane)
-        C_Timer.After(0.7, ShowQuestPane)
-        C_Timer.After(1.2, function()
-            ShowQuestPane()
+        restoreTimerQueued = true
+        C_Timer.After(0.15, function()
+            restoreTimerQueued = false
+            local host = Map()
+            if not (host and FrameShown(host, true) and PaneShouldShow()) then
+                return
+            end
+            if not PaneOnScreen() then
+                ShowQuestPane()
+            end
+        end)
+        C_Timer.After(0.8, function()
             local host = Map()
             if not (host and FrameShown(host, true) and PaneShouldShow()) then
                 return
             end
             if PaneIsBlank() then
-                -- The slot is open and our list did not come back. Show the
-                -- default quest log so the panel is not left empty.
-                RestoreDefaultLogLook()
-                local questLog = LogFrame()
-                if questLog and questLog.Show and not FrameShown(questLog, true) then
-                    pcall(questLog.Show, questLog)
+                ShowQuestPane()
+                if PaneIsBlank() then
+                    -- The slot is open and our list did not come back. Show the
+                    -- default quest log so the panel is not left empty.
+                    RestoreDefaultLogLook()
+                    local questLog = LogFrame()
+                    if questLog and questLog.Show and not FrameShown(questLog, true) then
+                        pcall(questLog.Show, questLog)
+                    end
                 end
             end
         end)
@@ -3625,11 +3728,7 @@ local function Build()
 
     WM.ShowQuestPane = RestoreQuestPaneSoon
     WM.ShowQuestPaneNow = ShowQuestPane
-    ns.AfterWorldMapShow(RestoreQuestPaneSoon)
-    if EventRegistry and type(EventRegistry.RegisterCallback) == "function" and not WM._xiusQuestPaneShowEvent then
-        WM._xiusQuestPaneShowEvent = true
-        EventRegistry:RegisterCallback("WorldMapOnShow", RestoreQuestPaneSoon, WM)
-    end
+    ns.AfterWorldMapShow(RestoreQuestPaneSoon, "WorldQuestPane:RestoreQuestPaneSoon")
     if type(ToggleQuestLog) == "function" and hooksecurefunc and not WM._xiusToggleQuestLogHook then
         WM._xiusToggleQuestLogHook = true
         hooksecurefunc("ToggleQuestLog", function()
@@ -3819,7 +3918,7 @@ local function StartMapFadeWatch()
             watch:SetParent(map)
         end
         watch:Show()
-    end)
+    end, "WorldQuestPane:FadeWatch")
     ns.AfterWorldMapHide(function()
         watch:Hide()
     end)
@@ -3836,7 +3935,7 @@ ns.AfterWorldMapShow(function()
         dropWatch:SetParent(map)
     end
     dropWatch:Show()
-end)
+end, "WorldQuestPane:DropWatch")
 ns.AfterWorldMapHide(function()
     dropWatch:Hide()
 end)
@@ -3952,6 +4051,8 @@ local function RunLiveQuestRefresh()
     liveQuestRefreshQueued = false
     local removedID = pendingRemovedQuestID
     pendingRemovedQuestID = nil
+    state.questVersion = (state.questVersion or 0) + 1
+    state.paneDirty = true
     local map = Map()
     local mapOpen = map and FrameShown(map, false)
     if (InCombatLockdown and InCombatLockdown()) or not mapOpen then
@@ -3966,12 +4067,12 @@ local function RunLiveQuestRefresh()
             if StopReading then
                 StopReading()
             end
-            WM.RefreshQuestPane()
+            WM.RefreshQuestPane(true)
         else
             ShowParchment(state.readingQuest)
         end
     elseif state.panel and state.panel:IsShown() then
-        WM.RefreshQuestPane()
+        WM.RefreshQuestPane(true)
     end
     if HookQuestClicks then
         HookQuestClicks()
@@ -3995,7 +4096,9 @@ end
 
 ns.AfterWorldMapShow(function()
     SetQuestPaneLiveEvents(true)
-end)
+    state.questVersion = (state.questVersion or 0) + 1
+    state.paneDirty = true
+end, "WorldQuestPane:LiveEvents")
 
 ns.AfterWorldMapHide(function()
     SetQuestPaneLiveEvents(false)

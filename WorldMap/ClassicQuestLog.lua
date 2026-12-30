@@ -18,6 +18,7 @@ local tonumber = tonumber
 local math_max = math.max
 local math_min = math.min
 local math_floor = math.floor
+local math_ceil = math.ceil
 local string_format = string.format
 local string_match = string.match
 local table_concat = table.concat
@@ -61,14 +62,16 @@ local ui = {
     evFrame = nil,
     rows = {},
     rewardBtns = {},
+    mapTiles = {},
     collapsed = {},
     selectedQuestID = nil,
     pendingBinding = false,
 }
 
-local FRAME_W = 714
+local FRAME_W = 734
 local FRAME_H = 506
-local LEFT_W = 296
+local LEFT_W = 316
+local LIST_ROW_H = 22
 local TITLE_HIGHLIGHT_TEX = "Interface\\QuestFrame\\UI-QuestLogTitleHighlight"
 local BOOK_ICON_TEX = "Interface\\QuestFrame\\UI-QuestLog-BookIcon"
 local PARCHMENT_TEX = "Interface\\QuestFrame\\QuestBG"
@@ -250,6 +253,344 @@ local function HideRewards()
     end
 end
 
+local function OpenMapToZone(mapID)
+    if InCombatLockdown and InCombatLockdown() then
+        return
+    end
+    local wm = _G.WorldMapFrame
+    if not wm then
+        return
+    end
+    if not wm:IsShown() then
+        if _G.ShowUIPanel and securecallfunction then
+            pcall(securecallfunction, _G.ShowUIPanel, wm)
+        elseif _G.ToggleWorldMap then
+            pcall(_G.ToggleWorldMap)
+        end
+    end
+    if mapID and mapID > 0 and wm.SetMapID and securecallfunction then
+        pcall(securecallfunction, wm.SetMapID, wm, mapID)
+    end
+end
+
+local function IsValidZoneMap(mapID)
+    if not (mapID and mapID > 0 and C_Map and C_Map.GetMapInfo) then
+        return false, nil
+    end
+    local ok, info = pcall(C_Map.GetMapInfo, mapID)
+    if not (ok and type(info) == "table" and not Safe.IsSecret(info)) then
+        return false, nil
+    end
+    local mt = Safe.Number(info.mapType)
+    local uType = _G.Enum and _G.Enum.UIMapType
+    if uType and mt and (mt == uType.Cosmic or mt == uType.World or mt == uType.Continent) then
+        return false, nil
+    end
+    return true, Safe.String(info.name, "Zone") or "Zone"
+end
+
+local function FindQuestOnMap(qid, mapID)
+    if not (qid and mapID and mapID > 0) then
+        return nil, nil, nil
+    end
+    if C_QuestLog and C_QuestLog.GetQuestsOnMap then
+        local ok, qs = pcall(C_QuestLog.GetQuestsOnMap, mapID)
+        if ok and type(qs) == "table" and not Safe.IsSecret(qs) then
+            for i = 1, #qs do
+                local q = qs[i]
+                if type(q) == "table" and not Safe.IsSecret(q) and Safe.Number(q.questID) == qid then
+                    local qx = Safe.Number(q.x)
+                    local qy = Safe.Number(q.y)
+                    if qx and qy and qx > 0 and qy > 0 then
+                        return mapID, qx, qy
+                    end
+                end
+            end
+        end
+    end
+    local tq = _G.C_TaskQuest
+    if tq and tq.GetQuestLocation then
+        local ok, qx, qy = pcall(tq.GetQuestLocation, qid, mapID)
+        if ok then
+            qx, qy = Safe.Number(qx), Safe.Number(qy)
+            if qx and qy and qx > 0 and qy > 0 then
+                return mapID, qx, qy
+            end
+        end
+    end
+    return nil, nil, nil
+end
+
+local function ResolveQuestMapPin(qid)
+    if not (qid and qid > 0) then
+        return nil, nil, nil, nil
+    end
+    -- 1. Next waypoint API (direct mapID + normalized x, y)
+    if C_QuestLog and C_QuestLog.GetNextWaypoint then
+        local okW, wmID, wx, wy = pcall(C_QuestLog.GetNextWaypoint, qid)
+        if okW then
+            wmID = Safe.Number(wmID)
+            wx = Safe.Number(wx)
+            wy = Safe.Number(wy)
+            if wmID and wx and wy and wx > 0 and wy > 0 then
+                local valid, zName = IsValidZoneMap(wmID)
+                if valid then
+                    return wmID, wx, wy, zName
+                end
+            end
+        end
+    end
+
+    -- 2. Quest UI map / POI map candidates
+    local candidates = {}
+    local seen = {}
+    local function addCandidate(mid)
+        mid = Safe.Number(mid)
+        if mid and mid > 0 and not seen[mid] then
+            seen[mid] = true
+            candidates[#candidates + 1] = mid
+        end
+    end
+    if _G.GetQuestUiMapID then
+        local ok1, m1 = pcall(_G.GetQuestUiMapID, qid, true)
+        if ok1 then addCandidate(m1) end
+        local ok2, m2 = pcall(_G.GetQuestUiMapID, qid, false)
+        if ok2 then addCandidate(m2) end
+    end
+    if C_QuestLog and C_QuestLog.GetMapForQuestPOIs then
+        local okP, mp = pcall(C_QuestLog.GetMapForQuestPOIs, qid)
+        if okP then addCandidate(mp) end
+    end
+    if C_Map and C_Map.GetBestMapForUnit then
+        local okB, mb = pcall(C_Map.GetBestMapForUnit, "player")
+        if okB then addCandidate(mb) end
+    end
+
+    for i = 1, #candidates do
+        local cid = candidates[i]
+        local valid, zName = IsValidZoneMap(cid)
+        if valid then
+            local fm, fx, fy = FindQuestOnMap(qid, cid)
+            if fm and fx and fy then
+                return fm, fx, fy, zName
+            end
+        end
+    end
+    return nil, nil, nil, nil
+end
+
+local function AcquireMapTile(parent, idx)
+    local tex = ui.mapTiles[idx]
+    if tex then
+        return tex
+    end
+    tex = parent:CreateTexture(nil, "BACKGROUND")
+    ui.mapTiles[idx] = tex
+    return tex
+end
+
+local function HideMiniMap()
+    local f = ui.frame
+    if f and f.miniMap then
+        f.miniMap:Hide()
+        f.miniMap._mapID = nil
+    end
+    for i = 1, #ui.mapTiles do
+        ui.mapTiles[i]:Hide()
+    end
+end
+
+local function NextPow2(n)
+    local p = 16
+    while p < n do
+        p = p * 2
+    end
+    return p
+end
+
+local function RenderMiniMap(f, curY, questEntry)
+    HideMiniMap()
+    if not (f and f.miniMap and questEntry and questEntry.questID) then
+        return 0
+    end
+    if not (C_Map and C_Map.GetMapArtLayers and C_Map.GetMapArtLayerTextures) then
+        return 0
+    end
+    local mapID, pinX, pinY, zoneName = ResolveQuestMapPin(questEntry.questID)
+    if not (mapID and pinX and pinY) then
+        return 0
+    end
+    local okL, layers = pcall(C_Map.GetMapArtLayers, mapID)
+    local layer = okL and type(layers) == "table" and not Safe.IsSecret(layers) and layers[1] or nil
+    if type(layer) ~= "table" then
+        return 0
+    end
+    local layerW = Safe.Number(layer.layerWidth, 0) or 0
+    local layerH = Safe.Number(layer.layerHeight, 0) or 0
+    if layerW <= 0 or layerH <= 0 then
+        return 0
+    end
+    local okT, textures = pcall(C_Map.GetMapArtLayerTextures, mapID, 1)
+    if not (okT and type(textures) == "table" and not Safe.IsSecret(textures) and #textures > 0) then
+        return 0
+    end
+
+    local mm = f.miniMap
+    local childW = Safe.Number(f.detailChild:GetWidth(), 330) or 330
+    local innerW = math_max(200, math_floor(childW - 18))
+    local scale = innerW / layerW
+    local innerH = math_max(120, math_ceil(layerH * scale))
+
+    mm:ClearAllPoints()
+    mm:SetPoint("TOPLEFT", f.detailChild, "TOPLEFT", 6, -(curY + 6))
+    mm:SetSize(innerW + 6, innerH + 6)
+    mm._mapID = mapID
+    mm._zoneName = zoneName
+    mm._pinX = pinX
+    mm._pinY = pinY
+    mm._isComplete = questEntry.complete and true or false
+
+    local tileW = Safe.Number(layer.tileWidth, 256) or 256
+    local tileH = Safe.Number(layer.tileHeight, 256) or 256
+    local numCols = math_ceil(layerW / tileW)
+    local numRows = math_ceil(layerH / tileH)
+    local remW = layerW % tileW
+    local remH = layerH % tileH
+
+    local used = 0
+    for i = 1, #textures do
+        local fid = Safe.Number(textures[i])
+        if fid then
+            local col = (i - 1) % numCols
+            local row = math_floor((i - 1) / numCols)
+            local tw = (remW > 0 and col == numCols - 1) and remW or tileW
+            local th = (remH > 0 and row == numRows - 1) and remH or tileH
+            used = used + 1
+            local tex = AcquireMapTile(mm.canvas, used)
+            tex:SetDrawLayer("BACKGROUND", 0)
+            tex:SetSize(math_ceil(tw * scale), math_ceil(th * scale))
+            tex:ClearAllPoints()
+            tex:SetPoint("TOPLEFT", mm.canvas, "TOPLEFT", math_floor(col * tileW * scale), -math_floor(row * tileH * scale))
+            tex:SetTexture(fid)
+            tex:SetTexCoord(0, tw / tileW, 0, th / tileH)
+            tex:SetVertexColor(1, 1, 1, 1)
+            tex:Show()
+        end
+    end
+
+    local function DrawOverlayPiece(zw, zh, zox, zoy, fids)
+        if not (zw and zh and zw > 0 and zh > 0 and type(fids) == "table" and #fids > 0) then
+            return
+        end
+        local gCols = math_max(1, math_ceil(zw / tileW))
+        local gRows = math_max(1, math_ceil(zh / tileH))
+        for j = 1, #fids do
+            local col = (j - 1) % gCols
+            local row = math_floor((j - 1) / gCols)
+            local fid = Safe.Number(fids[j])
+            if fid and row < gRows then
+                local pw = math_min(tileW, math_max(1, zw - col * tileW))
+                local ph = math_min(tileH, math_max(1, zh - row * tileH))
+                local texW = (col < gCols - 1) and tileW or NextPow2(pw)
+                local texH = (row < gRows - 1) and tileH or NextPow2(ph)
+                used = used + 1
+                local tex = AcquireMapTile(mm.canvas, used)
+                tex:SetDrawLayer("ARTWORK", 0)
+                tex:SetSize(math_ceil(pw * scale), math_ceil(ph * scale))
+                tex:ClearAllPoints()
+                tex:SetPoint("TOPLEFT", mm.canvas, "TOPLEFT", math_floor((zox + col * tileW) * scale), -math_floor((zoy + row * tileH) * scale))
+                tex:SetTexture(fid)
+                tex:SetTexCoord(0, pw / texW, 0, ph / texH)
+                tex:SetVertexColor(1, 1, 1, 1)
+                tex:Show()
+            end
+        end
+    end
+
+    -- Always reveal the full zone map in the mini-map using XiusMaps' FogData overlays
+    -- (independent of player exploration or the main World Map's revealFog toggle).
+    local artID = ns.FogArtByMap and ns.FogArtByMap[mapID] or nil
+    if not artID and C_Map and C_Map.GetMapArtID then
+        local okA, aid = pcall(C_Map.GetMapArtID, mapID or 0)
+        artID = okA and Safe.Number(aid) or nil
+    end
+    local allOverlays = artID and ns.FogOverlays and ns.FogOverlays[artID] or nil
+    if type(allOverlays) == "table" and #allOverlays > 0 then
+        for i = 1, #allOverlays do
+            local piece = allOverlays[i]
+            if type(piece) == "table" then
+                DrawOverlayPiece(
+                    Safe.Number(piece[1], tileW),
+                    Safe.Number(piece[2], tileH),
+                    Safe.Number(piece[3], 0) or 0,
+                    Safe.Number(piece[4], 0) or 0,
+                    piece[5]
+                )
+            end
+        end
+        local bonus = ns.FogBonusReveals and ns.FogBonusReveals[mapID]
+        if type(bonus) == "table" then
+            for i = 1, #bonus do
+                local piece = bonus[i]
+                if type(piece) == "table" then
+                    DrawOverlayPiece(
+                        Safe.Number(piece[1], tileW),
+                        Safe.Number(piece[2], tileH),
+                        Safe.Number(piece[3], 0) or 0,
+                        Safe.Number(piece[4], 0) or 0,
+                        piece[5]
+                    )
+                end
+            end
+        end
+    else
+        local expAPI = _G.C_MapExplorationInfo
+        if expAPI and expAPI.GetExploredMapTextures then
+            local okE, explored = pcall(expAPI.GetExploredMapTextures, mapID)
+            if okE and type(explored) == "table" and not Safe.IsSecret(explored) then
+                for i = 1, #explored do
+                    local z = explored[i]
+                    if type(z) == "table" and not Safe.IsSecret(z) then
+                        DrawOverlayPiece(
+                            Safe.Number(z.textureWidth, tileW),
+                            Safe.Number(z.textureHeight, tileH),
+                            Safe.Number(z.offsetX, 0) or 0,
+                            Safe.Number(z.offsetY, 0) or 0,
+                            z.fileDataIDs
+                        )
+                    end
+                end
+            end
+        end
+    end
+
+    local px = math_floor(pinX * innerW)
+    local py = math_floor(pinY * innerH)
+    mm.pinHalo:ClearAllPoints()
+    mm.pinHalo:SetPoint("CENTER", mm.canvas, "TOPLEFT", px, -py)
+    mm.pin:ClearAllPoints()
+    mm.pin:SetPoint("CENTER", mm.canvas, "TOPLEFT", px, -py)
+    if questEntry.complete then
+        mm.pinHalo:SetSize(22, 22)
+        mm.pinHalo:SetTexture("Interface\\COMMON\\Indicator-Yellow")
+        mm.pinHalo:SetVertexColor(0.15, 0.10, 0.02, 0.65)
+        mm.pin:SetSize(18, 18)
+        mm.pin:SetTexture("Interface\\GossipFrame\\ActiveQuestIcon")
+        mm.pin:SetVertexColor(1, 1, 1, 1)
+    else
+        mm.pinHalo:SetSize(24, 24)
+        mm.pinHalo:SetTexture("Interface\\COMMON\\Indicator-Red")
+        mm.pinHalo:SetVertexColor(0.30, 0, 0, 0.48)
+        mm.pin:SetSize(16, 16)
+        mm.pin:SetTexture("Interface\\COMMON\\Indicator-Red")
+        mm.pin:SetVertexColor(1, 1, 1, 1)
+    end
+    mm.pinHalo:Show()
+    mm.pin:Show()
+    mm:Show()
+    return innerH + 18
+end
+
 local function AcquireRewardBtn(idx, parent)
     local btn = ui.rewardBtns[idx]
     if btn then
@@ -323,6 +664,7 @@ local function RenderDetail(questEntry)
     end
     HideRewards()
     if not questEntry or not questEntry.questID then
+        HideMiniMap()
         f.detailTitle:SetText("Quest Log")
         f.detailObjHeader:SetText("")
         f.detailObjHeader:Hide()
@@ -518,6 +860,11 @@ local function RenderDetail(questEntry)
         f.detailRewardsFS:Hide()
     end
 
+    local mapAddedH = RenderMiniMap(f, curY, questEntry)
+    if mapAddedH > 0 then
+        curY = curY + mapAddedH
+    end
+
     f.detailChild:SetHeight(math_max(120, curY + 14))
     f.detailScroll:SetVerticalScroll(0)
 
@@ -546,13 +893,20 @@ end
 -- Left Quest List Pane Rendering
 ---------------------------------------------------------------------------
 
+local function ApplyListRowFont(fs)
+    local fontPath, fontSize, fontFlags = fs:GetFont()
+    if fontPath and fontSize then
+        fs:SetFont(fontPath, math_max(12, fontSize + 2), fontFlags)
+    end
+end
+
 local function AcquireListRow(idx, parent)
     local row = ui.rows[idx]
     if row then
         return row
     end
     row = CreateFrame("Button", nil, parent)
-    row:SetHeight(18)
+    row:SetHeight(LIST_ROW_H)
 
     local sel = row:CreateTexture(nil, "BACKGROUND")
     sel:SetAllPoints()
@@ -569,16 +923,21 @@ local function AcquireListRow(idx, parent)
     hl:SetVertexColor(1, 0.82, 0.25, 0.35)
 
     local icon = row:CreateTexture(nil, "ARTWORK")
-    icon:SetSize(14, 14)
+    icon:SetSize(15, 15)
     icon:SetPoint("LEFT", row, "LEFT", 4, 0)
     row.icon = icon
 
     local statusFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    ApplyListRowFont(statusFS)
     statusFS:SetPoint("RIGHT", row, "RIGHT", -4, 0)
     statusFS:SetJustifyH("RIGHT")
+    if statusFS.SetWordWrap then
+        statusFS:SetWordWrap(false)
+    end
     row.statusFS = statusFS
 
     local titleFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    ApplyListRowFont(titleFS)
     titleFS:SetPoint("LEFT", icon, "RIGHT", 4, 0)
     titleFS:SetPoint("RIGHT", statusFS, "LEFT", -4, 0)
     titleFS:SetJustifyH("LEFT")
@@ -673,8 +1032,11 @@ function CQL.Refresh()
             row.titleFS:SetText(e.title)
             row.titleFS:SetTextColor(1, 0.82, 0)
             row.statusFS:SetText("")
+            row.titleFS:ClearAllPoints()
+            row.titleFS:SetPoint("LEFT", row.icon, "RIGHT", 4, 0)
+            row.titleFS:SetPoint("RIGHT", row, "RIGHT", -4, 0)
             row:Show()
-            y = y + 18
+            y = y + LIST_ROW_H
         elseif not curCollapsed then
             shown = shown + 1
             local row = AcquireListRow(shown, f.listChild)
@@ -703,18 +1065,25 @@ function CQL.Refresh()
             else
                 row.titleFS:SetTextColor(r, g, b)
             end
-            row.titleFS:SetText(string_format("[%d] %s", e.level or 1, e.title))
+            local statusText = ""
             if e.failed then
-                row.statusFS:SetText("|cffFF3333(Failed)|r")
+                statusText = "|cffFF3333(Failed)|r"
             elseif e.complete then
-                row.statusFS:SetText("|cff33FF33(Complete)|r")
+                statusText = "|cff33FF33(Complete)|r"
             elseif e.progressTag ~= "" then
-                row.statusFS:SetText("|cffCCCCCC" .. e.progressTag .. "|r")
-            else
-                row.statusFS:SetText("")
+                statusText = "|cffCCCCCC" .. e.progressTag .. "|r"
             end
+            row.statusFS:SetText(statusText)
+            row.titleFS:ClearAllPoints()
+            row.titleFS:SetPoint("LEFT", row.icon, "RIGHT", 4, 0)
+            if statusText ~= "" then
+                row.titleFS:SetPoint("RIGHT", row.statusFS, "LEFT", -4, 0)
+            else
+                row.titleFS:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+            end
+            row.titleFS:SetText(string_format("[%d] %s", e.level or 1, e.title))
             row:Show()
-            y = y + 18
+            y = y + LIST_ROW_H
         end
     end
     f.listChild:SetHeight(math_max(40, y + 6))
@@ -922,6 +1291,66 @@ local function EnsureFrame()
     detailRewardsFS:Hide()
     f.detailRewardsFS = detailRewardsFS
 
+    -- Embedded Turn-In / Objective Mini-Map (rendered below Rewards/Experience)
+    local miniMap = CreateFrame("Button", nil, detailChild, tpl)
+    miniMap:SetSize(310, 210)
+    if miniMap.SetBackdrop then
+        miniMap:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8X8",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            edgeSize = 12,
+            insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        })
+        miniMap:SetBackdropColor(0.08, 0.06, 0.04, 0.95)
+        miniMap:SetBackdropBorderColor(0.68, 0.56, 0.32, 0.95)
+    end
+    local mmCanvas = CreateFrame("Frame", nil, miniMap)
+    mmCanvas:SetPoint("TOPLEFT", miniMap, "TOPLEFT", 3, -3)
+    mmCanvas:SetPoint("BOTTOMRIGHT", miniMap, "BOTTOMRIGHT", -3, 3)
+    if mmCanvas.SetClipsChildren then
+        mmCanvas:SetClipsChildren(true)
+    end
+    miniMap.canvas = mmCanvas
+    local pinHalo = mmCanvas:CreateTexture(nil, "OVERLAY", nil, 1)
+    pinHalo:Hide()
+    miniMap.pinHalo = pinHalo
+    local pin = mmCanvas:CreateTexture(nil, "OVERLAY", nil, 2)
+    pin:Hide()
+    miniMap.pin = pin
+    miniMap._mapID = nil
+    miniMap._zoneName = nil
+    miniMap._pinX = nil
+    miniMap._pinY = nil
+    miniMap._isComplete = false
+    miniMap:SetScript("OnClick", function(self)
+        if self._mapID then
+            OpenMapToZone(self._mapID)
+        end
+    end)
+    miniMap:SetScript("OnEnter", function(self)
+        if not (GameTooltip and self._mapID) then
+            return
+        end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(self._zoneName or "Zone Map", 1, 0.82, 0)
+        local cx = (self._pinX or 0) * 100
+        local cy = (self._pinY or 0) * 100
+        if self._isComplete then
+            GameTooltip:AddLine(string_format("Turn-In Location (%.1f, %.1f)", cx, cy), 0.25, 0.95, 0.25)
+        else
+            GameTooltip:AddLine(string_format("Objective Location (%.1f, %.1f)", cx, cy), 1, 0.88, 0.45)
+        end
+        GameTooltip:AddLine("Click to open World Map", 0.78, 0.78, 0.78)
+        GameTooltip:Show()
+    end)
+    miniMap:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+    miniMap:Hide()
+    f.miniMap = miniMap
+
     -- Bottom Action Bar (Classic Blizzard buttons)
     local abandonBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
     abandonBtn:SetSize(112, 22)
@@ -1034,10 +1463,21 @@ end
 -- Public API & Taint-Free TOGGLEQUESTLOG (L) Keybind Proxy
 ---------------------------------------------------------------------------
 
-function CQL.Toggle()
+function CQL.Toggle(questID)
+    if InCombatLockdown and InCombatLockdown() then
+        return
+    end
     local f = EnsureFrame()
-    if f:IsShown() then
+    local qid = Safe.Number(questID)
+    if f:IsShown() and (not qid or qid <= 0 or ui.selectedQuestID == qid) then
         f:Hide()
+        return
+    end
+    if qid and qid > 0 then
+        ui.selectedQuestID = qid
+    end
+    if f:IsShown() then
+        CQL.Refresh()
     else
         f:Show()
     end

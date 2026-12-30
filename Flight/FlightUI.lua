@@ -3196,7 +3196,7 @@ function UI.HookWorldMapLayer()
             if worldMap.Raise and not (InCombatLockdown and InCombatLockdown()) then
                 pcall(worldMap.Raise, worldMap)
             end
-        end)
+        end, "FlightUI:LayerSync")
         ns.AfterWorldMapHide(function()
             UI.SyncWorldMapLayer()
         end)

@@ -2696,6 +2696,27 @@ function WM.DrawExternalPatrols(parent, host, cw, ch, invScale)
     end
 end
 
+function WM.WarmPinIndexes()
+    if InCombatLockdown and InCombatLockdown() then
+        return
+    end
+    BuildPortalIndex()
+    LoadTownServicesOptional()
+end
+
+local warmFrame = CreateFrame("Frame")
+warmFrame:RegisterEvent("PLAYER_LOGIN")
+warmFrame:SetScript("OnEvent", function(self)
+    self:UnregisterAllEvents()
+    if C_Timer and C_Timer.After then
+        C_Timer.After(1.5, function()
+            if not (InCombatLockdown and InCombatLockdown()) then
+                WM.WarmPinIndexes()
+            end
+        end)
+    end
+end)
+
 _G.XiusMaps = _G.XiusMaps or {}
 _G.XiusMaps.RefreshWorldPins = function()
     if WM.RefreshPins then

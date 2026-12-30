@@ -2990,7 +2990,7 @@ mapWatch:SetScript("OnEvent", function(_, event, name)
             state.seenDungeon = CurrentDungeonID and CurrentDungeonID() or nil
             AutoOpenPlayerDungeon()
             QueueAutoOpen()
-        end)
+        end, "DungeonUI:AutoOpen")
         ns.AfterWorldMapHide(function()
             holdWorldMap = false
         end)

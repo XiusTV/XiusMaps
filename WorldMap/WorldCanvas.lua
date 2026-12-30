@@ -321,6 +321,9 @@ local function HideFogLayer(layer)
 end
 
 local function HideFog(self)
+    if not self._fogReady and not (self.fogFrame and self.fogFrame:IsShown()) then
+        return
+    end
     if self.fogHosts then
         for _, layer in pairs(self.fogHosts) do
             HideFogLayer(layer)
@@ -1336,9 +1339,10 @@ local function UpdateFog(self, map, cw, ch)
     if not self._fogPrebuild then
         self._fogPrebuild = true
         if C_Timer and C_Timer.After then
-            C_Timer.After(0, function()
+            C_Timer.After(0.35, function()
                 self._fogPrebuild = nil
-                if self.host and not RevealFog() then
+                local curMap = self.GetMap and self:GetMap() or _G.WorldMapFrame
+                if self.host and curMap and curMap:IsShown() and not RevealFog() and not (InCombatLockdown and InCombatLockdown()) then
                     PrebuildParentFog(self, self._fogCW or cw, self._fogCH or ch)
                 end
             end)
@@ -2363,6 +2367,7 @@ function CanvasProvider:Draw()
         UpdateWorldCoords(map, true)
         return
     end
+    local t0 = (_G.XiusCore and _G.XiusCore.debugMode and _G.debugprofilestop) and _G.debugprofilestop() or nil
     local cont = map.GetCanvasContainer and map:GetCanvasContainer()
     local curScale = Safe.Number(cont and cont.GetCanvasScale and cont:GetCanvasScale(), 1) or 1
     self._lastPinScale = curScale
@@ -2370,8 +2375,11 @@ function CanvasProvider:Draw()
     UpdateOcean(self, cw, ch)
     UpdateViewportSea(self, cw, ch)
     UpdateLandMasks(self, cw, ch)
+    local tTiles = t0 and _G.debugprofilestop() or nil
     UpdateTiles(self)
+    local tFog = t0 and _G.debugprofilestop() or nil
     UpdateFog(self, map, cw, ch)
+    local tPins = t0 and _G.debugprofilestop() or nil
     -- In combat, draw the map and leave pin setup alone. Extra pins and quest
     -- icon changes wait until combat ends, so map pins can finish their own setup.
     if not inCombat then
@@ -2387,6 +2395,13 @@ function CanvasProvider:Draw()
         QueueMarkerRestore()
     end
     UpdateWorldCoords(map, true)
+    if t0 and _G.debugprofilestop then
+        local tEnd = _G.debugprofilestop()
+        print(string.format(
+            "|cffFFD100XiusMaps:|r CanvasProvider:Draw(host=%s): total=%.2fms (tiles=%.2f, fog=%.2f, pins=%.2f)",
+            tostring(self.host), tEnd - t0, (tFog or tEnd) - (tTiles or t0), (tPins or tEnd) - (tFog or t0), tEnd - (tPins or t0)
+        ))
+    end
     self._paintCW = cw
     self._paintCH = ch
     self._drawActive = true
@@ -2395,6 +2410,13 @@ function CanvasProvider:Draw()
     self._drawCH = ch
     self._drawFogVer = Fog.version
     self._drawReveal = reveal
+    if canvas and cont then
+        self._watchLeft = Safe.Number(canvas.GetLeft and canvas:GetLeft())
+        self._watchTop = Safe.Number(canvas.GetTop and canvas:GetTop())
+        self._watchScale = Safe.Number(cont.GetCanvasScale and cont:GetCanvasScale(), 0) or 0
+        self._watchSX = Safe.Number(cont.GetHorizontalScroll and cont:GetHorizontalScroll(), 0) or 0
+        self._watchSY = Safe.Number(cont.GetVerticalScroll and cont:GetVerticalScroll(), 0) or 0
+    end
     if not PaintedReady(self) then
         QueuePaintRetry()
     end
@@ -2756,7 +2778,7 @@ function CanvasProvider:OnShow()
     if InCombatLockdown and InCombatLockdown() then
         QueuePaintRetry()
     else
-        self:Draw()
+        QueueCoalescedDraw()
     end
 end
 
@@ -3058,9 +3080,12 @@ function CanvasProvider:OnCanvasSizeChanged()
         if WM.held then
             return
         end
-        self._isleHost = nil
-        self._drawCW = nil
-        QueueCoalescedDraw()
+        local cw, ch = CanvasPixels(canvas)
+        if not cw or cw ~= self._drawCW or ch ~= self._drawCH then
+            self._isleHost = nil
+            self._drawCW = nil
+            QueueCoalescedDraw()
+        end
     end
 end
 
@@ -3208,10 +3233,14 @@ function WM.RefreshPaintedSea()
     end
 end
 
-function WM.SetHeld(held)
+function WM.SetHeld(held, deferDraw)
     WM.held = held and true or false
     if not WM.held and provider then
-        provider:Draw()
+        if deferDraw then
+            QueueCoalescedDraw()
+        else
+            provider:Draw()
+        end
         if provider.frame then
             LayoutMarkerPins(provider.frame)
         end
@@ -3277,8 +3306,11 @@ local function Attach()
                         return
                     end
                     if provider then
-                        provider._drawHost = nil
-                        QueueCoalescedDraw()
+                        local curMapID = Safe.Number(WorldMapFrame.GetMapID and WorldMapFrame:GetMapID())
+                        if WM.held or not provider._drawActive or curMapID ~= provider._drawHost then
+                            provider._drawHost = nil
+                            QueueCoalescedDraw()
+                        end
                     end
                     if ns.ZoneLevels and ns.ZoneLevels.RefreshNavBar then
                         ns.ZoneLevels.RefreshNavBar()
@@ -3380,7 +3412,7 @@ local function Attach()
                     end
                 end)
             end
-        end)
+        end, "WorldCanvas:OnShow")
         ns.AfterWorldMapHide(function()
             if WM._fogEvents then
                 pcall(WM._fogEvents.UnregisterEvent, WM._fogEvents, "MAP_EXPLORATION_UPDATED")

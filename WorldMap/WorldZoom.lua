@@ -1599,12 +1599,11 @@ local function Attach()
                 securecallfunction(container.ResetZoom, container)
             end
             RememberOpeningView()
-            CheckWheelMode()
         end
+        CheckWheelMode()
         if WM.SetHeld then
-            WM.SetHeld(false)
-        end
-        if WM.Refresh then
+            WM.SetHeld(false, true)
+        elseif WM.Refresh then
             WM.Refresh()
         end
     end
@@ -1701,6 +1700,22 @@ local function Attach()
         if not (x and y) then
             return
         end
+        local wantPt = (pos[1] == "TOPLEFT" and (pos[2] == "BOTTOMLEFT" or pos[2] == nil)) and "TOPLEFT" or (pos[1] or "TOPLEFT")
+        local wantRel = (pos[1] == "TOPLEFT" and (pos[2] == "BOTTOMLEFT" or pos[2] == nil)) and "BOTTOMLEFT" or (pos[2] or pos[1] or "TOPLEFT")
+        if map and map.GetPoint then
+            local okP, curPt, curRelFrame, curRelPt, curX, curY = pcall(map.GetPoint, map, 1)
+            if okP then
+                local sPt = Safe.String(curPt)
+                local sRelPt = Safe.String(curRelPt)
+                local sX = Safe.Number(curX)
+                local sY = Safe.Number(curY)
+                if sPt == wantPt and sRelPt == wantRel
+                    and curRelFrame ~= nil and not Safe.IsSecret(curRelFrame) and curRelFrame == UIParent
+                    and sX and sY and math_abs(sX - x) < 0.5 and math_abs(sY - y) < 0.5 then
+                    return
+                end
+            end
+        end
         restoringPos = true
         SecureMapCall("SetMovable", true)
         SecureMapCall("SetClampedToScreen", true)
@@ -1708,11 +1723,7 @@ local function Attach()
             SecureMapCall("SetUserPlaced", true)
         end
         SecureMapCall("ClearAllPoints")
-        if pos[1] == "TOPLEFT" and (pos[2] == "BOTTOMLEFT" or pos[2] == nil) then
-            SecureMapCall("SetPoint", "TOPLEFT", UIParent, "BOTTOMLEFT", x, y)
-        else
-            SecureMapCall("SetPoint", pos[1] or "TOPLEFT", UIParent, pos[2] or pos[1] or "TOPLEFT", x, y)
-        end
+        SecureMapCall("SetPoint", wantPt, UIParent, wantRel, x, y)
         restoringPos = false
     end
     WM.RestoreWorldPos = RestoreWorldPos
@@ -2020,7 +2031,7 @@ local function Attach()
                 end
             end)
         end
-    end)
+    end, "WorldZoom:OnShow")
 
     WM.ResetWindowSize = function()
         local db = ns.GetDB()
@@ -2172,8 +2183,7 @@ function WM.FocusMapPoint(mapID, x, y)
         pending = false
         if WM.SetHeld then
             WM.SetHeld(false)
-        end
-        if WM.Refresh then
+        elseif WM.Refresh then
             WM.Refresh()
         end
     end
