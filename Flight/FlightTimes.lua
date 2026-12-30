@@ -32,7 +32,11 @@ ns.FlightTimes = FT
 local FLY_SPEED = 30
 local CANVAS_YARDS = 28
 local PENDING_TIMEOUT = 6.0
-local BAR_W, BAR_H = 300, 46
+local BAR_W, BAR_H = 320, 62
+local WARN_SECONDS = 8
+
+local driver
+local OnDriver
 
 local state = {
     phase = "IDLE",
@@ -44,6 +48,8 @@ local state = {
     hud = nil,
     getOff = nil,
     lastLeaveRefresh = 0,
+    flashed = false,
+    pendingToken = 0,
 }
 
 local function ShortName(name)
@@ -278,6 +284,50 @@ local function PlayerOnTaxi()
     return TaxiState() == true
 end
 
+local function RequestEarlyLanding()
+    if type(TaxiRequestEarlyLanding) == "function" then
+        local ok = pcall(TaxiRequestEarlyLanding)
+        return ok and true or false
+    end
+    local early = _G.RequestEarlyLanding
+    if type(early) == "function" then
+        local ok = pcall(early)
+        return ok and true or false
+    end
+    return false
+end
+
+local function StopFlightWatch()
+    driver:SetScript("OnUpdate", nil)
+    driver:Hide()
+end
+
+local function StartFlightWatch()
+    if not PlayerOnTaxi() then
+        StopFlightWatch()
+        return
+    end
+    driver:SetScript("OnUpdate", OnDriver)
+    driver:Show()
+end
+
+local function MaybeFlashLanding(rem)
+    local db = ns.flightDB
+    if state.flashed or not rem then
+        return
+    end
+    if db and db.flightFlash == false then
+        return
+    end
+    local warn = Safe.Number(db and db.flightWarnSeconds, WARN_SECONDS) or WARN_SECONDS
+    if rem > 0 and rem <= warn then
+        state.flashed = true
+        if type(FlashClientIcon) == "function" then
+            pcall(FlashClientIcon)
+        end
+    end
+end
+
 local function CanRequestEarlyLanding()
     local taxi = TaxiState()
     if taxi == false then
@@ -350,14 +400,14 @@ local function EnsureGetOffButton()
         return state.getOff
     end
     local btn = CreateFrame("Button", "XiusMapsFlightGetOff", UIParent, "UIPanelButtonTemplate")
-    btn:SetSize(96, 24)
+    btn:SetSize(132, 24)
     btn:SetFrameStrata("HIGH")
     btn:SetFrameLevel(90)
     btn:SetClampedToScreen(true)
     btn:SetMovable(true)
     btn:RegisterForDrag("LeftButton")
     btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-    btn:SetText("Get Off")
+    btn:SetText("Land at next stop")
     btn:SetScript("OnDragStart", function(self)
         self:StartMoving()
     end)
@@ -380,10 +430,9 @@ local function EnsureGetOffButton()
             ApplyGetOffPos()
             return
         end
-        if type(TaxiRequestEarlyLanding) ~= "function" then
+        if not RequestEarlyLanding() then
             return
         end
-        TaxiRequestEarlyLanding()
         if state.flight then
             state.flight.earlyLanding = true
             PersistActive(state.flight)
@@ -394,7 +443,7 @@ local function EnsureGetOffButton()
     btn:SetScript("OnEnter", function(self)
         local pal = Theme.GetPalette()
         GameTooltip:SetOwner(self, "ANCHOR_TOP", 0, 6)
-        GameTooltip:SetText("Get Off at Next Stop", pal.gold[1], pal.gold[2], pal.gold[3])
+        GameTooltip:SetText("Land at next stop", pal.gold[1], pal.gold[2], pal.gold[3])
         GameTooltip:AddLine("Leave this flight at the next flight master.", pal.ink[1], pal.ink[2], pal.ink[3])
         GameTooltip:AddLine("Drag to move  |  Right-click resets position", pal.blue[1], pal.blue[2], pal.blue[3])
         GameTooltip:Show()
@@ -428,7 +477,7 @@ local function UpdateGetOffButton(now)
         btn:SetText("Landing...")
         btn:Disable()
     else
-        btn:SetText("Get Off")
+        btn:SetText("Land at next stop")
         btn:Enable()
     end
     if not (ns.flightDB and ns.flightDB.getOffPos) then
@@ -557,43 +606,62 @@ local function UpdateHudVisuals(now)
         return
     end
     local destTitle = ShortName(f.toName)
-    hud.destFS:SetText(destTitle ~= "" and destTitle or "In Flight")
+    local fromTitle = ShortName(f.fromName)
+    if fromTitle ~= "" and destTitle ~= "" then
+        hud.destFS:SetText(fromTitle .. "  ->  " .. destTitle)
+    else
+        hud.destFS:SetText(destTitle ~= "" and destTitle or "In Flight")
+    end
     local elapsed = math_max(0, now - (f.startTime or now))
     local dur = f.duration
     if dur and dur > 0 then
         local rem = dur - elapsed
         local pct = math_min(1, math_max(0, elapsed / dur))
         hud.bar:SetValue(pct)
+        MaybeFlashLanding(rem)
         if rem > 0.4 then
             local prefix = f.measured and "" or "~"
             hud.timeFS:SetText(prefix .. FT.FormatDuration(rem))
             hud.timeFS:SetTextColor(1.0, 0.88, 0.36, 1)
             hud.bar:SetStatusBarColor(0.22, 0.78, 0.30, 1)
-            hud.subFS:SetText("")
         else
             hud.timeFS:SetText("Arriving")
             hud.timeFS:SetTextColor(0.45, 0.98, 0.55, 1)
             hud.bar:SetStatusBarColor(0.35, 0.90, 0.40, 1)
-            hud.subFS:SetText("")
         end
-        if f.stops and #f.stops > 0 and rem > 0.4 then
-            for _, stop in ipairs(f.stops) do
-                if stop.eta and stop.eta > elapsed + 1 then
-                    hud.subFS:SetText("Next: " .. (stop.name or "") .. "  " .. FT.FormatDuration(stop.eta - elapsed))
-                    break
+        local stopText = ""
+        if f.stops and #f.stops > 0 then
+            local names = {}
+            for i = 1, #f.stops do
+                local stop = f.stops[i]
+                if stop and stop.name and stop.name ~= "" then
+                    names[#names + 1] = stop.name
+                end
+            end
+            if #names > 0 then
+                stopText = "Stops: " .. table.concat(names, ", ")
+            end
+            if rem > 0.4 then
+                for _, stop in ipairs(f.stops) do
+                    if stop.eta and stop.eta > elapsed + 1 then
+                        stopText = "Next: " .. (stop.name or "") .. "  " .. FT.FormatDuration(stop.eta - elapsed)
+                        break
+                    end
                 end
             end
         end
+        hud.subFS:SetText(stopText)
     else
         hud.bar:SetValue(1)
         hud.bar:SetStatusBarColor(0.22, 0.78, 0.30, 0.45)
         hud.timeFS:SetText(FT.FormatDuration(elapsed))
         hud.timeFS:SetTextColor(0.75, 0.88, 1.0, 1)
-        hud.subFS:SetText("Timing…")
+        hud.subFS:SetText("Estimating route")
     end
 end
 
-local driver = CreateFrame("Frame")
+driver = CreateFrame("Frame")
+driver:Hide()
 
 local function FinishFlight(save)
     local f = state.flight
@@ -607,82 +675,87 @@ local function FinishFlight(save)
     state.phase = "IDLE"
     state.flight = nil
     state.fadeTarget = 0
+    state.flashed = false
     HideGetOffButton()
+    if state.hud then
+        state.hud:SetAlpha(0)
+        state.hud:Hide()
+    end
+    StopFlightWatch()
 end
 
-local function OnDriver(_, elapsed)
-    elapsed = math_min(Safe.Number(elapsed, 0.016) or 0.016, 0.1)
+local function BeginFlying(now)
+    local f = state.flight
+    if not f then
+        return
+    end
+    state.phase = "FLYING"
+    f.startTime = now or GetTime()
+    f.startEpoch = time()
+    state.flashed = false
+    PersistActive(f)
+    local db = ns.flightDB
+    if not db or db.showFlightTimer ~= false then
+        EnsureHud()
+        state.hud:Show()
+        state.hud:SetAlpha(1)
+        state.fade = 1
+        state.fadeTarget = 1
+        UpdateHudVisuals(f.startTime)
+    end
+    UpdateGetOffButton(f.startTime)
+    StartFlightWatch()
+end
+
+local function PollPending(token)
+    if token ~= state.pendingToken or state.phase ~= "PENDING" or not state.flight then
+        return
+    end
+    local now = GetTime()
+    if PlayerOnTaxi() then
+        BeginFlying(now)
+        return
+    end
+    if now - (state.flight.requestedAt or now) > PENDING_TIMEOUT then
+        state.phase = "IDLE"
+        state.flight = nil
+        HideGetOffButton()
+        return
+    end
+    if C_Timer and C_Timer.After then
+        C_Timer.After(0.1, function()
+            PollPending(token)
+        end)
+    end
+end
+
+OnDriver = function(_, elapsed)
+    if not PlayerOnTaxi() then
+        if state.phase == "FLYING" then
+            FinishFlight(true)
+        else
+            StopFlightWatch()
+        end
+        return
+    end
     local now = GetTime()
     local f = state.flight
     local db = ns.flightDB
-
-    if state.phase == "PENDING" and f then
-        if (now - (state.lastTaxiPoll or 0)) >= 0.10 then
-            state.lastTaxiPoll = now
-            local onTaxi = PlayerOnTaxi()
-            if onTaxi then
-                state.phase = "FLYING"
-                f.startTime = now
-                f.startEpoch = time()
-                PersistActive(f)
-                if not db or db.showFlightTimer ~= false then
-                    EnsureHud()
-                    state.hud:Show()
-                    state.fadeTarget = 1
-                end
-                UpdateGetOffButton(now)
-            elseif now - (f.requestedAt or now) > PENDING_TIMEOUT then
-                state.phase = "IDLE"
-                state.flight = nil
-                state.fadeTarget = 0
-                HideGetOffButton()
-            end
-        end
-    elseif state.phase == "FLYING" and f then
-        local onTaxi = true
-        if (now - (state.lastHudTick or 0)) >= 0.10 then
-            state.lastHudTick = now
-            onTaxi = TaxiState()
-            if onTaxi == false then
-                FinishFlight(true)
-            else
-                if not db or db.showFlightTimer ~= false then
-                    EnsureHud()
-                    if not state.hud:IsShown() then
-                        state.hud:Show()
-                    end
-                    state.fadeTarget = 1
-                    UpdateHudVisuals(now)
-                else
-                    state.fadeTarget = 0
-                end
-                UpdateGetOffButton(now)
-            end
-        end
+    if state.phase ~= "FLYING" or not f then
+        StopFlightWatch()
+        return
     end
-
-    local hud = state.hud
-    if hud then
-        if state.fade ~= state.fadeTarget then
-            local step = elapsed * 5
-            if state.fade < state.fadeTarget then
-                state.fade = math_min(state.fadeTarget, state.fade + step)
-            else
-                state.fade = math_max(state.fadeTarget, state.fade - step)
+    if (now - (state.lastHudTick or 0)) >= 0.10 then
+        state.lastHudTick = now
+        if not db or db.showFlightTimer ~= false then
+            EnsureHud()
+            if not state.hud:IsShown() then
+                state.hud:Show()
             end
-            hud:SetAlpha(state.fade)
-            if state.fade <= 0 and state.fadeTarget == 0 then
-                hud:Hide()
-                if state.phase == "IDLE" then
-                    driver:SetScript("OnUpdate", nil)
-                end
-            end
-        elseif state.phase == "IDLE" and state.fade <= 0 then
-            hud:Hide()
-            driver:SetScript("OnUpdate", nil)
+            state.hud:SetAlpha(1)
+            UpdateHudVisuals(now)
         end
-    elseif state.phase == "IDLE" then
-        driver:SetScript("OnUpdate", nil)
+        UpdateGetOffButton(now)
     end
 end
 
@@ -699,6 +772,11 @@ function FT.PrepareFlight(info)
         dur = saved
         measured = true
     end
+    if not dur or dur <= 0 then
+        local hopCount = Safe.Number(info.hops, 1) or 1
+        dur = math_max(20, hopCount * 45)
+        measured = false
+    end
     state.flight = {
         fromName = info.fromName or state.currentName,
         toName = info.toName,
@@ -711,7 +789,13 @@ function FT.PrepareFlight(info)
         earlyLanding = false,
     }
     state.phase = "PENDING"
-    driver:SetScript("OnUpdate", OnDriver)
+    state.flashed = false
+    state.pendingToken = (state.pendingToken or 0) + 1
+    if PlayerOnTaxi() then
+        BeginFlying(now)
+    else
+        PollPending(state.pendingToken)
+    end
 end
 
 function FT.IsFlying()
@@ -802,6 +886,11 @@ local function OnTakeTaxiNode(slot)
             measured = true
         end
     end
+    if not dur then
+        local hopCount = Safe.Number(hops, 1) or 1
+        dur = math_max(20, hopCount * 45)
+        measured = false
+    end
     FT.PrepareFlight({
         fromName = state.currentName,
         toName = toName,
@@ -862,13 +951,15 @@ local function RestoreAfterReload()
         earlyLanding = saved.earlyLanding and true or false,
     }
     state.phase = "FLYING"
+    state.flashed = false
     if not ns.flightDB or ns.flightDB.showFlightTimer ~= false then
         EnsureHud()
         state.hud:Show()
+        state.hud:SetAlpha(1)
         state.fadeTarget = 1
     end
     UpdateGetOffButton(GetTime())
-    driver:SetScript("OnUpdate", OnDriver)
+    StartFlightWatch()
 end
 
 function FT.Init()
@@ -907,8 +998,9 @@ function FT.Init()
     if type(TakeTaxiNode) == "function" and type(hooksecurefunc) == "function" then
         hooksecurefunc("TakeTaxiNode", OnTakeTaxiNode)
     end
-    if type(TaxiRequestEarlyLanding) == "function" and type(hooksecurefunc) == "function" then
-        hooksecurefunc("TaxiRequestEarlyLanding", function()
+    local earlyName = type(TaxiRequestEarlyLanding) == "function" and "TaxiRequestEarlyLanding" or (type(_G.RequestEarlyLanding) == "function" and "RequestEarlyLanding" or nil)
+    if earlyName and type(hooksecurefunc) == "function" then
+        hooksecurefunc(earlyName, function()
             if state.flight and (state.phase == "FLYING" or state.phase == "PENDING") then
                 state.flight.earlyLanding = true
                 PersistActive(state.flight)

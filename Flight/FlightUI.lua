@@ -3014,6 +3014,9 @@ function UI.CreateWindow()
         if ns.FlightExtras then
             ns.FlightExtras.Clear()
         end
+        if ns.SyncFlightGuideEvents then
+            ns.SyncFlightGuideEvents()
+        end
         if Quests then
             Quests.Clear()
         end
@@ -3230,9 +3233,11 @@ local function FlightMapShown()
 end
 
 local function HandleGuideEvent(event, unit, spellID)
-    if event == "MERCHANT_SHOW" and Services then
+    if (event == "MERCHANT_SHOW" or event == "MERCHANT_UPDATE") and Services then
         Services.OnMerchant()
         if Guide and FlightMapShown() then Guide.Refresh() end
+    elseif event == "MERCHANT_CLOSED" and Services and Services.OnMerchantClosed then
+        Services.OnMerchantClosed()
     elseif event == "TRAINER_SHOW" and Services then
         Services.OnTrainer()
         if Guide and FlightMapShown() then Guide.Refresh() end
@@ -3265,19 +3270,45 @@ end
 
 local guideEvents = CreateFrame("Frame")
 guideEvents:RegisterEvent("MERCHANT_SHOW")
+guideEvents:RegisterEvent("MERCHANT_CLOSED")
 guideEvents:RegisterEvent("TRAINER_SHOW")
-guideEvents:RegisterEvent("QUEST_LOG_UPDATE")
 if guideEvents.RegisterUnitEvent then
     pcall(guideEvents.RegisterUnitEvent, guideEvents, "UNIT_SPELLCAST_SUCCEEDED", "player")
 else
     guideEvents:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
 end
-guideEvents:RegisterEvent("PLAYER_REGEN_DISABLED")
-guideEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
+
+ns.SyncFlightGuideEvents = function()
+    local shown = FlightMapShown()
+    local db = ns.flightDB
+    if shown then
+        guideEvents:RegisterEvent("QUEST_LOG_UPDATE")
+        if db and (db.combatOpacity or 1) < 1 then
+            guideEvents:RegisterEvent("PLAYER_REGEN_DISABLED")
+            guideEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
+        else
+            guideEvents:UnregisterEvent("PLAYER_REGEN_DISABLED")
+            guideEvents:UnregisterEvent("PLAYER_REGEN_ENABLED")
+        end
+        return
+    end
+    guideEvents:UnregisterEvent("QUEST_LOG_UPDATE")
+    guideEvents:UnregisterEvent("PLAYER_REGEN_DISABLED")
+    guideEvents:UnregisterEvent("PLAYER_REGEN_ENABLED")
+end
+
 guideEvents:SetScript("OnEvent", function(_, event, unit, _, spellID)
     -- Opening the world map with M refreshes the quest log. Keep that path
     -- free of flight-map work, and never let a scan error escape this handler.
+    if event == "MERCHANT_SHOW" then
+        guideEvents:RegisterEvent("MERCHANT_UPDATE")
+    elseif event == "MERCHANT_CLOSED" then
+        guideEvents:UnregisterEvent("MERCHANT_UPDATE")
+    end
     pcall(HandleGuideEvent, event, unit, spellID)
+    if ns.SyncFlightGuideEvents then
+        ns.SyncFlightGuideEvents()
+    end
 end)
 
 local eventFrame = CreateFrame("Frame")
@@ -3332,6 +3363,9 @@ eventFrame:SetScript("OnEvent", function(_, event)
         end
         SuppressNativeTaxiFrame()
         ns.OpenFlightMap(cont, false)
+        if ns.SyncFlightGuideEvents then
+            ns.SyncFlightGuideEvents()
+        end
         return
     end
     if event == "TAXIMAP_CLOSED" then
@@ -3343,6 +3377,9 @@ eventFrame:SetScript("OnEvent", function(_, event)
         end
         RestoreNativeTaxiFrame()
         State.closingFromEvent = false
+        if ns.SyncFlightGuideEvents then
+            ns.SyncFlightGuideEvents()
+        end
     end
 end)
 

@@ -27,63 +27,68 @@ local Data = ns.Data
 local WM = ns.WorldMap
 local Geometry = WM.Geometry
 
-local DEEP_SEA = { 0.016, 0.090, 0.129, 1 }
-local SEA_TEX = Data.OCEAN_ROOT .. "sea.tga"
-local OCEAN_FILL = Data.OCEAN_ROOT .. "ocean_fill.tga"
-local SEA_U = 1536 / 2048
-local LAND_MASKS = {
-    [0] = Data.MASK_ROOT .. "ek_land.tga",
-    [1] = Data.MASK_ROOT .. "ka_land.tga",
-}
-local MAEL_FILES = {
-    { path = Data.OCEAN_ROOT .. "maelstrom.blp",  alpha = 0.85, mult = 1.0,  rot = 0.0 },
-    { path = Data.OCEAN_ROOT .. "maelstrom1.blp", alpha = 0.72, mult = 1.0,  rot = 1.25 },
-    { path = Data.OCEAN_ROOT .. "maelstrom2.blp", alpha = 0.58, mult = 1.05, rot = 0.70 },
-    { path = Data.OCEAN_ROOT .. "maelstrom6.blp", alpha = 0.75, mult = 0.95, rot = 0.0 },
-}
-local ISLE_ROOT = Data.TEX_ROOT .. "Isle\\"
-local ISLE_DEF = {
-    u = 0.34758575689783744,
-    v = 0.5935927013422819,
-    shadow = {
-        file = ISLE_ROOT .. "shadow.blp",
-        u = 0.3422166293810589,
-        v = 0.5855390100671141,
-        w = 0.04630872483221476,
-        h = 0.087248322147651,
-        right = 0.80859375,
-        bottom = 0.5078125,
+local C = {
+    DEEP_SEA = { 0.016, 0.090, 0.129, 1 },
+    SEA_TEX = Data.OCEAN_ROOT .. "sea.tga",
+    OCEAN_FILL = Data.OCEAN_ROOT .. "ocean_fill.tga",
+    SEA_U = 1536 / 2048,
+    LAND_MASKS = {
+        [0] = Data.MASK_ROOT .. "ek_land.tga",
+        [1] = Data.MASK_ROOT .. "ka_land.tga",
     },
-    lods = {
-        [3] = { cols = 1, rows = 1, width = 318,  height = 425,  stride = 508, du = 0.00011185682326621923, dv = 0.00016778523489932885 },
-        [2] = { cols = 2, rows = 2, width = 637,  height = 850,  stride = 508, du = 0.000055928411633109614, dv = 0.00008389261744966443 },
-        [1] = { cols = 3, rows = 4, width = 1275, height = 1701, stride = 508, du = 0.000027964205816554807, dv = 0.00004194630872483221 },
+    MAEL_FILES = {
+        { path = Data.OCEAN_ROOT .. "maelstrom.blp",  alpha = 0.85, mult = 1.0,  rot = 0.0 },
+        { path = Data.OCEAN_ROOT .. "maelstrom1.blp", alpha = 0.72, mult = 1.0,  rot = 1.25 },
+        { path = Data.OCEAN_ROOT .. "maelstrom2.blp", alpha = 0.58, mult = 1.05, rot = 0.70 },
+        { path = Data.OCEAN_ROOT .. "maelstrom6.blp", alpha = 0.75, mult = 0.95, rot = 0.0 },
     },
+    ISLE_ROOT = Data.TEX_ROOT .. "Isle\\",
+    ISLE_DEF = {
+        u = 0.34758575689783744,
+        v = 0.5935927013422819,
+        shadow = {
+            file = Data.TEX_ROOT .. "Isle\\shadow.blp",
+            u = 0.3422166293810589,
+            v = 0.5855390100671141,
+            w = 0.04630872483221476,
+            h = 0.087248322147651,
+            right = 0.80859375,
+            bottom = 0.5078125,
+        },
+        lods = {
+            [3] = { cols = 1, rows = 1, width = 318,  height = 425,  stride = 508, du = 0.00011185682326621923, dv = 0.00016778523489932885 },
+            [2] = { cols = 2, rows = 2, width = 637,  height = 850,  stride = 508, du = 0.000055928411633109614, dv = 0.00008389261744966443 },
+            [1] = { cols = 3, rows = 4, width = 1275, height = 1701, stride = 508, du = 0.000027964205816554807, dv = 0.00004194630872483221 },
+        },
+    },
+    DETAIL_CAP = 80,
+    SOFT_TILE_CACHE = 96,
+    LOD_SUBLEVEL = { [3] = 0, [2] = 1, [1] = 2 },
 }
-local DETAIL_CAP = 80
-local SOFT_TILE_CACHE = 96
-local LOD_SUBLEVEL = { [3] = 0, [2] = 1, [1] = 2 }
 
 local provider
 local headerBtn
+local CanvasPixels
 
 local function IsEnabled()
     local db = ns.GetDB()
     return db.world and db.world.enabled ~= false
 end
 
-local fogExplore = {}
-local fogLookup = {}
-local fogScan = {}
-local fogZoneLists = {}
-local fogVersion = 0
-local NO_FOG_MAPS = {
-    [1453] = true, -- Stormwind
-    [1454] = true, -- Orgrimmar
-    [1455] = true, -- Ironforge
-    [1456] = true, -- Thunder Bluff
-    [1457] = true, -- Darnassus
-    [1458] = true, -- Undercity
+local Fog = {
+    explore = {},
+    lookup = {},
+    scan = {},
+    zoneLists = {},
+    version = 0,
+    noFogMaps = {
+        [1453] = true, -- Stormwind
+        [1454] = true, -- Orgrimmar
+        [1455] = true, -- Ironforge
+        [1456] = true, -- Thunder Bluff
+        [1457] = true, -- Darnassus
+        [1458] = true, -- Undercity
+    },
 }
 
 local function RevealFog()
@@ -92,9 +97,9 @@ local function RevealFog()
 end
 
 function WM.ClearFogCache()
-    fogExplore = {}
-    fogLookup = {}
-    fogVersion = fogVersion + 1
+    Fog.explore = {}
+    Fog.lookup = {}
+    Fog.version = Fog.version + 1
 end
 
 local function Pow2(n)
@@ -127,8 +132,8 @@ local function ZoneArt(zoneID)
 end
 
 local function ExploredPieces(zoneID)
-    if fogExplore[zoneID] then
-        return fogExplore[zoneID]
+    if Fog.explore[zoneID] then
+        return Fog.explore[zoneID]
     end
     local pieces = {}
     local api = C_MapExplorationInfo and C_MapExplorationInfo.GetExploredMapTextures
@@ -143,7 +148,7 @@ local function ExploredPieces(zoneID)
             end
         end
     end
-    fogExplore[zoneID] = pieces
+    Fog.explore[zoneID] = pieces
     return pieces
 end
 
@@ -159,8 +164,8 @@ local function PieceContains(piece, x, y)
 end
 
 local function ScanZonePieces(zoneID, layerW, layerH)
-    if fogScan[zoneID] then
-        return fogScan[zoneID]
+    if Fog.scan[zoneID] then
+        return Fog.scan[zoneID]
     end
     local list = {}
     local seen = {}
@@ -204,19 +209,27 @@ local function ScanZonePieces(zoneID, layerW, layerH)
             end
         end
     end
-    fogScan[zoneID] = list
+    Fog.scan[zoneID] = list
     return list
 end
 
 local function FogZonesForHost(host)
-    if fogZoneLists[host] then
-        return fogZoneLists[host]
+    if host == 2521 then
+        local isleZones = Fog.zoneLists[2521]
+        if not isleZones then
+            isleZones = { 2521 }
+            Fog.zoneLists[2521] = isleZones
+        end
+        return isleZones
+    end
+    if Fog.zoneLists[host] then
+        return Fog.zoneLists[host]
     end
     local zones = {}
     local seen = {}
     local function Add(zoneID)
         zoneID = Safe.Number(zoneID)
-        if not zoneID or seen[zoneID] or NO_FOG_MAPS[zoneID] then
+        if not zoneID or seen[zoneID] or Fog.noFogMaps[zoneID] then
             return
         end
         if C_Map and C_Map.IsCityMap then
@@ -224,6 +237,10 @@ local function FogZonesForHost(host)
             if ok and city then
                 return
             end
+        end
+        -- zone_2521 fog belongs only on the Zephras Isle map.
+        if zoneID == 2521 and host ~= 2521 then
+            return
         end
         seen[zoneID] = true
         zones[#zones + 1] = zoneID
@@ -260,7 +277,7 @@ local function FogZonesForHost(host)
         end
     end
     if listed > 0 then
-        fogZoneLists[host] = zones
+        Fog.zoneLists[host] = zones
     end
     return zones
 end
@@ -665,8 +682,8 @@ local function DrawMaskedFog(self, host, cw, ch)
 end
 
 local function ExploredLookup(zoneID)
-    if fogLookup[zoneID] then
-        local cached = fogLookup[zoneID]
+    if Fog.lookup[zoneID] then
+        local cached = Fog.lookup[zoneID]
         return cached.files, cached.keys, cached.at
     end
     local files, keys, at = {}, {}, {}
@@ -703,13 +720,13 @@ local function ExploredLookup(zoneID)
             end
         end
     end
-    fogLookup[zoneID] = { files = files, keys = keys, at = at, infos = infos }
+    Fog.lookup[zoneID] = { files = files, keys = keys, at = at, infos = infos }
     return files, keys, at
 end
 
 local function ExploredInfos(zoneID)
     ExploredLookup(zoneID)
-    local cached = fogLookup[zoneID]
+    local cached = Fog.lookup[zoneID]
     return cached and cached.infos or nil
 end
 
@@ -854,7 +871,9 @@ local function DrawZoneUnionFog(self, zoneID, mapIndex, zl, zt, zr, zb, cw, ch)
         tex:AddMaskTexture(mask)
         tex._mask = mask
     end
-    AttachLandMask(self, tex, mapIndex)
+    if zoneID ~= 2521 then
+        AttachLandMask(self, tex, mapIndex)
+    end
     tex:Show()
     return true
 end
@@ -885,9 +904,11 @@ local function DrawRevealTile(self, file, u0, v0, u1, v1, cw, ch, pw, ph, mapInd
                 tex:AddMaskTexture(mask)
                 tex._mask = mask
             end
-            AttachLandMask(self, tex, mapIndex)
+            if self.host ~= 2521 then
+                AttachLandMask(self, tex, mapIndex)
+            end
             if tex.SetDrawLayer then
-                tex:SetDrawLayer("OVERLAY", LOD_SUBLEVEL[land._lvl] or 0)
+                tex:SetDrawLayer("OVERLAY", C.LOD_SUBLEVEL[land._lvl] or 0)
             end
             tex:Show()
         end
@@ -933,6 +954,48 @@ local function DrawExploredReveals(self, zoneID, host, cw, ch, mapIndex)
             end
         end
     end
+    local bonus = ns.FogBonusReveals and ns.FogBonusReveals[zoneID]
+    if type(bonus) == "table" then
+        local pieces = FogPiecesForZone(zoneID)
+        local allExplored = type(pieces) == "table" and #pieces > 0
+        if allExplored then
+            local files, keys, at = ExploredLookup(zoneID)
+            for p = 1, #pieces do
+                if not PieceExplored(pieces[p], files, keys, at) then
+                    allExplored = false
+                    break
+                end
+            end
+        end
+        if allExplored then
+            for b = 1, #bonus do
+                local piece = bonus[b]
+                local width, height, ox, oy, ids = piece[1], piece[2], piece[3], piece[4], piece[5]
+                if width and height and ox and oy and type(ids) == "table" then
+                    local cols = math.max(1, math.ceil(width / tileW))
+                    local rows = math.max(1, math.ceil(height / tileH))
+                    for row = 0, rows - 1 do
+                        for col = 0, cols - 1 do
+                            local file = ids[row * cols + col + 1]
+                            if file then
+                                local pw = (col < cols - 1) and tileW or (width - col * tileW)
+                                local ph = (row < rows - 1) and tileH or (height - row * tileH)
+                                if pw > 0 and ph > 0 then
+                                    local px = ox + col * tileW
+                                    local py = oy + row * tileH
+                                    local u0 = zl + (px / layerW) * (zr - zl)
+                                    local v0 = zt + (py / layerH) * (zb - zt)
+                                    local u1 = zl + ((px + pw) / layerW) * (zr - zl)
+                                    local v1 = zt + ((py + ph) / layerH) * (zb - zt)
+                                    DrawRevealTile(self, file, u0, v0, u1, v1, cw, ch, pw, ph, mapIndex)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
 end
 
 local function DrawCatalogFogTile(self, file, u0, v0, u1, v1, cw, ch, pw, ph, mapIndex)
@@ -949,7 +1012,9 @@ local function DrawCatalogFogTile(self, file, u0, v0, u1, v1, cw, ch, pw, ph, ma
         tex:AddMaskTexture(mask)
         tex._mask = mask
     end
-    AttachLandMask(self, tex, mapIndex)
+    if self.host ~= 2521 then
+        AttachLandMask(self, tex, mapIndex)
+    end
     tex:Show()
 end
 
@@ -1025,6 +1090,9 @@ local function DrawCatalogFog(self, host, cw, ch)
         continentUnion[0] = false
         continentUnion[1] = false
     end
+    -- Continent fog masks belong on EK, Kalimdor, and their zones. Zephras Isle
+    -- uses zone_2521 and fog art 2031 on its own canvas.
+    if host ~= 2521 then
     for mapIndex = 0, 1 do
         local contMap = Geometry.ContinentMapIDFor(mapIndex)
         local anyUnexplored = false
@@ -1094,6 +1162,7 @@ local function DrawCatalogFog(self, host, cw, ch)
             end
         end
     end
+    end
 
     for i = 1, #zones do
         local zoneID = zones[i]
@@ -1114,7 +1183,8 @@ local function DrawCatalogFog(self, host, cw, ch)
                 end
                 -- One zone mask keeps overlapping pieces at the same darkness.
                 -- Explored shapes are painted back over that fog.
-                if anyUnexplored and DrawZoneUnionFog(self, zoneID, ci, zl, zt, zr, zb, cw, ch) then
+                -- Island reveals cannot repaint Kalimdor land over Zephras art.
+                if zoneID ~= 2521 and anyUnexplored and DrawZoneUnionFog(self, zoneID, ci, zl, zt, zr, zb, cw, ch) then
                     if anyExplored and host == self.host then
                         DrawExploredReveals(self, zoneID, host, cw, ch, ci)
                     end
@@ -1147,6 +1217,8 @@ local function DrawCatalogFog(self, host, cw, ch)
                         end
                     end
                 end
+            elseif zl and (zoneExploredCount[zoneID] or 0) == 0 and zoneID == 2521 then
+                DrawZoneUnionFog(self, zoneID, ci, zl, zt, zr, zb, cw, ch)
             elseif zl and (zoneExploredCount[zoneID] or 0) == 0 and (ci == 0 or ci == 1) then
                 DrawLandMaskedVeil(self, ci, zl, zt, zr, zb, cw, ch, FOG.a)
             end
@@ -1174,7 +1246,7 @@ local function BuildFogLayer(self, host, cw, ch, show)
         return
     end
     local landSig = show and FOG.ShownLandSig(self) or 0
-    if layer._fogVersion == fogVersion and layer._fogBuilt
+    if layer._fogVersion == Fog.version and layer._fogBuilt
         and (not show or (layer._revealHost == host and layer._revealLandSig == landSig)) then
         RepositionFogLayer(layer, cw, ch, true)
         SyncFogMasks(layer)
@@ -1201,7 +1273,7 @@ local function BuildFogLayer(self, host, cw, ch, show)
             mask:Hide()
         end
     end
-    layer._fogVersion = fogVersion
+    layer._fogVersion = Fog.version
     layer._fogBuilt = true
     layer._revealHost = self.host
     layer._revealLandSig = landSig
@@ -1295,7 +1367,7 @@ local function EnsureTile(self, mapIndex, lc, lvl, lod, col, row, idx, place, cw
     if not tex then
         tex = table_remove(self.tilePool)
         if not tex then
-            tex = layerFrame:CreateTexture(nil, "ARTWORK", nil, LOD_SUBLEVEL[lvl] or 0)
+            tex = layerFrame:CreateTexture(nil, "ARTWORK", nil, C.LOD_SUBLEVEL[lvl] or 0)
             if tex.SetSnapToPixelGrid then
                 tex:SetSnapToPixelGrid(false)
             end
@@ -1305,7 +1377,7 @@ local function EnsureTile(self, mapIndex, lc, lvl, lod, col, row, idx, place, cw
         elseif tex:GetParent() ~= layerFrame then
             tex:SetParent(layerFrame)
         end
-        tex:SetDrawLayer("ARTWORK", LOD_SUBLEVEL[lvl] or 0)
+        tex:SetDrawLayer("ARTWORK", C.LOD_SUBLEVEL[lvl] or 0)
         local path = Data.LAND_TILE_ROOT .. lc.dir .. "\\" .. lvl .. "\\" .. row .. "_" .. col .. ".blp"
         tex:SetTexture(path, "CLAMP", "CLAMP", "TRILINEAR")
         self.tileCache[key] = tex
@@ -1372,7 +1444,7 @@ local function DrawLOD(self, mapIndex, lc, lvl, place, vL, vT, vR, vB, cw, ch, e
             for col = c0, c1 do
                 if tiles[off + col] then
                     count = count + 1
-                    if count > DETAIL_CAP then
+                    if count > C.DETAIL_CAP then
                         return 0
                     end
                 end
@@ -1438,7 +1510,7 @@ local function CropSeaPic(pic, parent, x0, y0, x1, y1, maxW, maxH)
     pic:ClearAllPoints()
     pic:SetPoint("TOPLEFT", parent, "TOPLEFT", cx0, -cy0)
     pic:SetPoint("BOTTOMRIGHT", parent, "TOPLEFT", cx1, -cy1)
-    pic:SetTexCoord(u0 * SEA_U, u1 * SEA_U, v0, v1)
+    pic:SetTexCoord(u0 * C.SEA_U, u1 * C.SEA_U, v0, v1)
     pic:Show()
 end
 
@@ -1487,7 +1559,7 @@ local function LaySeaPicOnCanvas(self, cw, ch)
     self.seaPic:ClearAllPoints()
     self.seaPic:SetPoint("TOPLEFT", self.frame, "TOPLEFT", x0, -y0)
     self.seaPic:SetPoint("BOTTOMRIGHT", self.frame, "TOPLEFT", x1, -y1)
-    self.seaPic:SetTexCoord(0, SEA_U, 0, 1)
+    self.seaPic:SetTexCoord(0, C.SEA_U, 0, 1)
     self.seaPic:Show()
 
     if self.sea then
@@ -1605,17 +1677,17 @@ local function PreloadOcean()
     end
     local sea = oceanWarm:CreateTexture(nil, "BACKGROUND")
     sea:SetAllPoints()
-    sea:SetTexture(SEA_TEX, "CLAMP", "CLAMP", "LINEAR")
+    sea:SetTexture(C.SEA_TEX, "CLAMP", "CLAMP", "LINEAR")
     oceanWarm.sea = sea
     local fill = oceanWarm:CreateTexture(nil, "BACKGROUND")
     fill:SetAllPoints()
-    fill:SetTexture(OCEAN_FILL, "REPEAT", "REPEAT", "LINEAR")
+    fill:SetTexture(C.OCEAN_FILL, "REPEAT", "REPEAT", "LINEAR")
     oceanWarm.fill = fill
     oceanWarm:Show()
     if C_Timer and C_Timer.After then
         C_Timer.After(0, function()
             if oceanWarm and oceanWarm.sea then
-                oceanWarm.sea:SetTexture(SEA_TEX, "CLAMP", "CLAMP", "LINEAR")
+                oceanWarm.sea:SetTexture(C.SEA_TEX, "CLAMP", "CLAMP", "LINEAR")
                 oceanWarm:Show()
             end
         end)
@@ -1632,6 +1704,9 @@ local function UpdateLandMasks(self, cw, ch)
         local places = self.host and Geometry.GetLandPlaces(mapIndex, self.host)
         local place = places and places[3]
         local lod = lc and lc.lods and lc.lods[3]
+        if self.host == 2521 then
+            place = nil
+        end
         if frame and place and lod and place.du and place.dv then
             local u1 = place.u0 + lod.width * place.du
             local v1 = place.v0 + lod.height * place.dv
@@ -1651,14 +1726,18 @@ local function UpdateTiles(self)
     end
     local map = self:GetMap()
     local canvas = map:GetCanvas()
-    local cw = Safe.Width(canvas, 1002)
-    local ch = Safe.Height(canvas, 668)
+    local cw, ch = CanvasPixels(canvas)
+    if not cw then
+        return
+    end
     local vL, vT, vR, vB = Geometry.View(map)
     local ppu = Geometry.PixelsPerUnit(canvas)
     local pad = 0.22
     vL, vT, vR, vB = vL - pad * (vR - vL), vT - pad * (vB - vT), vR + pad * (vR - vL), vB + pad * (vB - vT)
 
     self.frameToken = self.frameToken + 1
+    -- Zephras Isle is painted from Textures\Isle, not a Kalimdor land crop.
+    if self.host ~= 2521 then
     for mapIndex = 0, 1 do
         local lc = Data.LAND_CANVASES and Data.LAND_CANVASES[mapIndex]
         local places = Geometry.GetLandPlaces(mapIndex, self.host)
@@ -1673,6 +1752,7 @@ local function UpdateTiles(self)
                 DrawLOD(self, mapIndex, lc, 1, places[1], vL, vT, vR, vB, cw, ch, true)
             end
         end
+    end
     end
 
     -- Soft-hide off-screen tiles without immediately evicting their GPU texture
@@ -1696,7 +1776,7 @@ local function UpdateTiles(self)
             end
         end
     end
-    if #evictKeys > 0 and cachedCount > SOFT_TILE_CACHE then
+    if #evictKeys > 0 and cachedCount > C.SOFT_TILE_CACHE then
         if not self._evictCmp then
             local cache = self.tileCache
             self._evictCmp = function(a, b)
@@ -1706,7 +1786,7 @@ local function UpdateTiles(self)
             end
         end
         table.sort(evictKeys, self._evictCmp)
-        local drop = cachedCount - SOFT_TILE_CACHE
+        local drop = cachedCount - C.SOFT_TILE_CACHE
         for i = 1, math_min(drop, #evictKeys) do
             local key = evictKeys[i]
             local tex = self.tileCache[key]
@@ -1731,9 +1811,21 @@ local function UpdateOcean(self, cw, ch)
         self.maelLayers[i]:Hide()
     end
 
-    -- Zephras Isle (Skyborne) floating island + drop shadow (single sharpest LOD to prevent double-blending)
+    -- The isle sheet belongs on the Zephras Isle map only. Kalimdor and
+    -- Azeroth keep their own painted land, with no island overlay.
+    local isleHost = self.host == 2521
+    if not isleHost then
+        self.isleShadow:Hide()
+        for i = 1, #self.islePool do
+            self.islePool[i]:Hide()
+        end
+        self._isleLod = nil
+        self._isleHost = nil
+        return
+    end
+
     local zoom = Geometry.GetZoom(self:GetMap())
-    local sh = ISLE_DEF.shadow
+    local sh = C.ISLE_DEF.shadow
     if LayRectOnWorld(self.frame, self.isleShadow, self.host, sh.u, sh.v, sh.u + sh.w, sh.v + sh.h, cw, ch) then
         self.isleShadow:SetAlpha(0.55)
         self.isleShadow:Show()
@@ -1741,46 +1833,44 @@ local function UpdateOcean(self, cw, ch)
         self.isleShadow:Hide()
     end
     local isleLod = (zoom >= 4.5 and 1) or (zoom >= 2.2 and 2) or 3
-    if self._isleLod ~= isleLod or self._isleHost ~= self.host then
-        for i = 1, #self.islePool do
-            self.islePool[i]:Hide()
-        end
-        local lod = ISLE_DEF.lods[isleLod]
-        local idx = 0
-        for row = 0, lod.rows - 1 do
-            for col = 0, lod.cols - 1 do
-                idx = idx + 1
-                local tex = self.islePool[idx]
-                if not tex then
-                    tex = self.isleFrame:CreateTexture(nil, "ARTWORK", nil, 5)
-                    if tex.SetSnapToPixelGrid then
-                        tex:SetSnapToPixelGrid(false)
-                    end
-                    if tex.SetTexelSnappingBias then
-                        tex:SetTexelSnappingBias(0)
-                    end
-                    self.islePool[idx] = tex
+    for i = 1, #self.islePool do
+        self.islePool[i]:Hide()
+    end
+    local lod = C.ISLE_DEF.lods[isleLod]
+    local idx = 0
+    for row = 0, lod.rows - 1 do
+        for col = 0, lod.cols - 1 do
+            idx = idx + 1
+            local tex = self.islePool[idx]
+            if not tex then
+                tex = self.isleFrame:CreateTexture(nil, "ARTWORK", nil, 5)
+                if tex.SetSnapToPixelGrid then
+                    tex:SetSnapToPixelGrid(false)
                 end
-                local left = col * lod.stride
-                local top = row * lod.stride
-                local w = (col < lod.cols - 1) and lod.stride or (lod.width - left)
-                local h = (row < lod.rows - 1) and lod.stride or (lod.height - top)
-                local u0 = ISLE_DEF.u + left * lod.du
-                local v0 = ISLE_DEF.v + top * lod.dv
-                local u1 = u0 + w * lod.du
-                local v1 = v0 + h * lod.dv
-                tex:SetTexture(ISLE_ROOT .. isleLod .. "\\" .. row .. "_" .. col .. ".blp", "CLAMP", "CLAMP", "TRILINEAR")
-                tex:SetTexCoord(0, w / 512, 0, h / 512)
-                if LayRectOnWorld(self.isleFrame, tex, self.host, u0, v0, u1, v1, cw, ch) then
-                    tex:Show()
-                else
-                    tex:Hide()
+                if tex.SetTexelSnappingBias then
+                    tex:SetTexelSnappingBias(0)
                 end
+                self.islePool[idx] = tex
+            end
+            local left = col * lod.stride
+            local top = row * lod.stride
+            local w = (col < lod.cols - 1) and lod.stride or (lod.width - left)
+            local h = (row < lod.rows - 1) and lod.stride or (lod.height - top)
+            local u0 = C.ISLE_DEF.u + left * lod.du
+            local v0 = C.ISLE_DEF.v + top * lod.dv
+            local u1 = u0 + w * lod.du
+            local v1 = v0 + h * lod.dv
+            tex:SetTexture(C.ISLE_ROOT .. isleLod .. "\\" .. row .. "_" .. col .. ".blp", "CLAMP", "CLAMP", "TRILINEAR")
+            tex:SetTexCoord(0, w / 512, 0, h / 512)
+            if LayRectOnWorld(self.isleFrame, tex, self.host, u0, v0, u1, v1, cw, ch) then
+                tex:Show()
+            else
+                tex:Hide()
             end
         end
-        self._isleLod = isleLod
-        self._isleHost = self.host
     end
+    self._isleLod = isleLod
+    self._isleHost = self.host
 end
 
 local function PinLevel(map, kind)
@@ -1818,7 +1908,7 @@ local function RaisePaintedLayers(self)
     end
     if self.landLayers then
         for lvl, layer in pairs(self.landLayers) do
-            layer:SetFrameLevel(level + 1 + (LOD_SUBLEVEL[lvl] or 0))
+            layer:SetFrameLevel(level + 1 + (C.LOD_SUBLEVEL[lvl] or 0))
         end
     end
     if self.landMaskFrames then
@@ -1900,11 +1990,11 @@ function CanvasProvider:OnAdded(map)
         art:EnableMouse(false)
         local fill = art:CreateTexture(nil, "BACKGROUND", nil, -8)
         fill:SetAllPoints(art)
-        fill:SetTexture(OCEAN_FILL, "REPEAT", "REPEAT", "LINEAR")
+        fill:SetTexture(C.OCEAN_FILL, "REPEAT", "REPEAT", "LINEAR")
         fill:SetTexCoord(0, 2, 0, 2)
         local pic = art:CreateTexture(nil, "BACKGROUND", nil, -7)
-        pic:SetTexture(SEA_TEX, "CLAMP", "CLAMP", "LINEAR")
-        pic:SetTexCoord(0, SEA_U, 0, 1)
+        pic:SetTexture(C.SEA_TEX, "CLAMP", "CLAMP", "LINEAR")
+        pic:SetTexCoord(0, C.SEA_U, 0, 1)
         pic:Hide()
         self.viewSeaFrame = viewSea
         self.viewSeaArt = art
@@ -1915,18 +2005,18 @@ function CanvasProvider:OnAdded(map)
     end
 
     self.sea = root:CreateTexture(nil, "BACKGROUND", nil, -8)
-    self.sea:SetTexture(OCEAN_FILL, "REPEAT", "REPEAT", "LINEAR")
+    self.sea:SetTexture(C.OCEAN_FILL, "REPEAT", "REPEAT", "LINEAR")
     self.sea:SetTexCoord(0, 8, 0, 6)
     self.seaPic = root:CreateTexture(nil, "BACKGROUND", nil, -7)
-    self.seaPic:SetTexture(SEA_TEX, "CLAMP", "CLAMP", "LINEAR")
-    self.seaPic:SetTexCoord(0, SEA_U, 0, 1)
+    self.seaPic:SetTexture(C.SEA_TEX, "CLAMP", "CLAMP", "LINEAR")
+    self.seaPic:SetTexCoord(0, C.SEA_U, 0, 1)
     PreloadOcean()
 
     self.landLayers = {}
     for _, lvl in ipairs({ 3, 2, 1 }) do
         local lf = CreateFrame("Frame", nil, root)
         lf:SetAllPoints(root)
-        lf:SetFrameLevel(root:GetFrameLevel() + 1 + (LOD_SUBLEVEL[lvl] or 0))
+        lf:SetFrameLevel(root:GetFrameLevel() + 1 + (C.LOD_SUBLEVEL[lvl] or 0))
         self.landLayers[lvl] = lf
     end
 
@@ -1939,15 +2029,15 @@ function CanvasProvider:OnAdded(map)
         mf:SetFrameLevel(root:GetFrameLevel() + 1)
         local mask = mf:CreateMaskTexture()
         mask:SetAllPoints(mf)
-        mask:SetTexture(LAND_MASKS[mapIndex], "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+        mask:SetTexture(C.LAND_MASKS[mapIndex], "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
         mf:Hide()
         self.landMaskFrames[mapIndex] = mf
         self.landMasks[mapIndex] = mask
     end
 
     self.maelLayers = {}
-    for i = 1, #MAEL_FILES do
-        local spec = MAEL_FILES[i]
+    for i = 1, #C.MAEL_FILES do
+        local spec = C.MAEL_FILES[i]
         local mt = root:CreateTexture(nil, "ARTWORK", nil, 2 + i)
         mt:SetTexture(spec.path, "CLAMP", "CLAMP", "TRILINEAR")
         mt:SetAlpha(spec.alpha)
@@ -1962,8 +2052,8 @@ function CanvasProvider:OnAdded(map)
     isleFrame:SetFrameLevel(root:GetFrameLevel() + 5)
     self.isleFrame = isleFrame
     self.isleShadow = isleFrame:CreateTexture(nil, "BORDER", nil, 1)
-    self.isleShadow:SetTexture(ISLE_DEF.shadow.file, "CLAMP", "CLAMP", "TRILINEAR")
-    self.isleShadow:SetTexCoord(0, ISLE_DEF.shadow.right, 0, ISLE_DEF.shadow.bottom)
+    self.isleShadow:SetTexture(C.ISLE_DEF.shadow.file, "CLAMP", "CLAMP", "TRILINEAR")
+    self.isleShadow:SetTexCoord(0, C.ISLE_DEF.shadow.right, 0, C.ISLE_DEF.shadow.bottom)
     self.islePool = {}
     self._isleLod = nil
     self._isleHost = nil
@@ -2007,28 +2097,116 @@ end
 
 local paintRetryQueued = false
 
+CanvasPixels = function(canvas)
+    if not canvas then
+        return nil, nil
+    end
+    local cw = Safe.Width(canvas, 0)
+    local ch = Safe.Height(canvas, 0)
+    if not (cw and ch and cw >= 8 and ch >= 8) then
+        return nil, nil
+    end
+    return cw, ch
+end
+
+local function PaintedReady(self)
+    if not (self and self.host and self.frame and self.frame:IsShown()) then
+        return false
+    end
+    local map = self.GetMap and self:GetMap()
+    local canvas = map and map.GetCanvas and map:GetCanvas()
+    local cw, ch = CanvasPixels(canvas)
+    if not cw or self._paintCW ~= cw or self._paintCH ~= ch then
+        return false
+    end
+    if self.host == 2521 and self.islePool then
+        for i = 1, #self.islePool do
+            if self.islePool[i] and self.islePool[i]:IsShown() then
+                return true
+            end
+        end
+        return false
+    end
+    if not self.tileCache then
+        return false
+    end
+    for _, tex in pairs(self.tileCache) do
+        if tex:IsShown() then
+            return true
+        end
+    end
+    return false
+end
+
+local function InvalidateTilePlacement(self)
+    if not (self and self.tileCache) then
+        return
+    end
+    for _, tex in pairs(self.tileCache) do
+        tex._placedCW = nil
+        tex._placedCH = nil
+    end
+    self._paintCW = nil
+    self._paintCH = nil
+    self._drawHost = nil
+end
+
+local coalescedDrawQueued = false
+local function QueueCoalescedDraw()
+    if coalescedDrawQueued then
+        return
+    end
+    if not (C_Timer and C_Timer.After) then
+        if provider and provider.Draw then
+            provider:Draw()
+        end
+        return
+    end
+    coalescedDrawQueued = true
+    C_Timer.After(0, function()
+        coalescedDrawQueued = false
+        local map = _G.WorldMapFrame
+        if not (provider and map and map:IsShown()) then
+            return
+        end
+        if InCombatLockdown and InCombatLockdown() then
+            WM.pendingPinUpdate = true
+            return
+        end
+        provider:Draw()
+    end)
+end
+
 local function QueuePaintRetry()
     if paintRetryQueued then
         return
     end
     paintRetryQueued = true
-    local function Retry()
-        paintRetryQueued = false
-        local map = _G.WorldMapFrame
-        if provider and map and map:IsShown() and not provider.host then
-            provider:Draw()
+    local function Retry(isFinal)
+        if isFinal then
+            paintRetryQueued = false
         end
+        local map = _G.WorldMapFrame
+        if not (provider and map and map:IsShown() and IsEnabled()) then
+            paintRetryQueued = false
+            return
+        end
+        if ViewingBattlegroundMap(map) then
+            paintRetryQueued = false
+            return
+        end
+        local curMapID = Safe.Number(map:GetMapID())
+        if provider._drawHost == curMapID and PaintedReady(provider) then
+            paintRetryQueued = false
+            return
+        end
+        provider:Draw()
     end
     if C_Timer and C_Timer.After then
-        C_Timer.After(0, Retry)
-        C_Timer.After(0.1, function()
-            local map = _G.WorldMapFrame
-            if provider and map and map:IsShown() and not provider.host then
-                provider:Draw()
-            end
-        end)
+        C_Timer.After(0, function() Retry(false) end)
+        C_Timer.After(0.15, function() Retry(true) end)
     else
-        Retry()
+        Retry(true)
     end
 end
 
@@ -2075,36 +2253,60 @@ function CanvasProvider:Draw()
     -- Rapid open and close can leave the frame shown before it is visible.
     -- Treat a shown map as open so the satellite layer is not dropped.
     if not map or not map:IsShown() then
+        -- A closed map must not refresh pins. Quest completion still fires
+        -- map updates, and those updates reach Button:SetPassThroughButtons.
+        WM.pendingPinUpdate = true
         self.host = nil
-        self.frame:Hide()
+        if self.frame then
+            self.frame:Hide()
+        end
         if self.viewSeaFrame then
             self.viewSeaFrame:Hide()
         end
-        SetCanvasTileBackground(map, true)
-        SyncMarkerIcons(false)
         if self.classicPinLayer then
             self.classicPinLayer:Hide()
-        end
-        if WM.UpdateOverlays then
-            WM.UpdateOverlays(nil, map, nil, 1002, 668, 1)
         end
         return
     end
     local mapID = Safe.Number(map:GetMapID())
+    if mapID and self.host and mapID ~= self.host then
+        if self.isleShadow then
+            self.isleShadow:Hide()
+        end
+        if self.islePool then
+            for i = 1, #self.islePool do
+                self.islePool[i]:Hide()
+            end
+        end
+        self._isleLod = nil
+        self._isleHost = nil
+    end
+    -- Zephras Isle opens on the isle satellite sheet. Kalimdor and Azeroth
+    -- do not carry that overlay.
     local active = IsEnabled() and mapID ~= nil and Geometry.IsSupportedHost(mapID) and Geometry.GetWorldRect(mapID) ~= nil
     -- During a resize the map rect can fail for a frame. Keep the painted map
-    -- up instead of flashing the old pane underneath.
+    -- up only for the same host, so a direct zone open cannot inherit another map.
     if not active and self.host and map:IsShown() and IsEnabled() and Geometry.IsSupportedHost(self.host) then
-        active = true
-        mapID = self.host
+        if mapID == nil or mapID == self.host then
+            active = true
+            mapID = self.host
+        end
     end
     if not active and IsEnabled() and map:IsShown() then
         QueuePaintRetry()
-        if self.frame and self.frame:IsShown() and self.host then
+        if self.frame and self.frame:IsShown() and self.host and (mapID == nil or mapID == self.host) then
             return
+        end
+        if mapID and self.host and mapID ~= self.host and self.frame then
+            self.frame:Hide()
         end
     end
     self.host = active and mapID or nil
+    -- Classic / parchment keeps Blizzard art on world, continent, and zone maps.
+    if not IsEnabled() then
+        active = false
+        self.host = nil
+    end
     self.frame:SetShown(active)
     if active then
         RaisePaintedLayers(self)
@@ -2143,9 +2345,28 @@ function CanvasProvider:Draw()
         return
     end
     local canvas = map:GetCanvas()
-    local cw = Safe.Width(canvas, 1002)
-    local ch = Safe.Height(canvas, 668)
-    self._lastPinScale = nil
+    local cw, ch = CanvasPixels(canvas)
+    if not cw then
+        -- The canvas size is not ready on this open. Keep the painted frame up
+        -- and draw again once Blizzard finishes laying the map out.
+        self.frame:Show()
+        RaisePaintedLayers(self)
+        QueuePaintRetry()
+        return
+    end
+    local reveal = RevealFog()
+    local inCombat = InCombatLockdown and InCombatLockdown()
+    if self._drawActive and self._drawHost == self.host and self._drawCW == cw and self._drawCH == ch
+        and self._drawFogVer == Fog.version and self._drawReveal == reveal
+        and PaintedReady(self) and not WM.pinsDirty and not WM.pendingPinUpdate then
+        UpdateViewportSea(self, cw, ch)
+        UpdateWorldCoords(map, true)
+        return
+    end
+    local cont = map.GetCanvasContainer and map:GetCanvasContainer()
+    local curScale = Safe.Number(cont and cont.GetCanvasScale and cont:GetCanvasScale(), 1) or 1
+    self._lastPinScale = curScale
+    self._lastPinTime = GetTime and GetTime() or 0
     UpdateOcean(self, cw, ch)
     UpdateViewportSea(self, cw, ch)
     UpdateLandMasks(self, cw, ch)
@@ -2153,7 +2374,7 @@ function CanvasProvider:Draw()
     UpdateFog(self, map, cw, ch)
     -- In combat, draw the map and leave pin setup alone. Extra pins and quest
     -- icon changes wait until combat ends, so map pins can finish their own setup.
-    if not (InCombatLockdown and InCombatLockdown()) then
+    if not inCombat then
         if WM.UpdatePins then
             WM.UpdatePins(self.pinLayer, map, self.host, cw, ch)
         end
@@ -2166,6 +2387,17 @@ function CanvasProvider:Draw()
         QueueMarkerRestore()
     end
     UpdateWorldCoords(map, true)
+    self._paintCW = cw
+    self._paintCH = ch
+    self._drawActive = true
+    self._drawHost = self.host
+    self._drawCW = cw
+    self._drawCH = ch
+    self._drawFogVer = Fog.version
+    self._drawReveal = reveal
+    if not PaintedReady(self) then
+        QueuePaintRetry()
+    end
 end
 
 HideMarkerMapButtons = function()
@@ -2504,21 +2736,27 @@ QueueMarkerRestore = function()
 end
 
 function CanvasProvider:RefreshAllData()
+    -- Blizzard pin acquire calls Button:SetPassThroughButtons. Running this
+    -- while the map is closed or combat-locked taints that call.
+    local map = self.GetMap and self:GetMap() or _G.WorldMapFrame
+    if not (map and map.IsShown and map:IsShown()) or (InCombatLockdown and InCombatLockdown()) then
+        WM.pendingPinUpdate = true
+        return
+    end
     self:Draw()
 end
 
 function CanvasProvider:OnShow()
     PreloadOcean()
+    WM.held = false
+    self._drawHost = nil
     if self.viewSeaFrame and IsEnabled() and not ViewingBattlegroundMap(self:GetMap()) then
         self.viewSeaFrame:Show()
     end
-    self:Draw()
-    if C_Timer and C_Timer.After then
-        C_Timer.After(0, function()
-            if provider then
-                WM.RefreshPaintedSea()
-            end
-        end)
+    if InCombatLockdown and InCombatLockdown() then
+        QueuePaintRetry()
+    else
+        self:Draw()
     end
 end
 
@@ -2567,6 +2805,9 @@ local function MapTitleName(map)
         if ok and type(info) == "table" and not Safe.IsSecret(info) then
             local name = Safe.String(info.name)
             if name and name ~= "" then
+                if ns.ZoneLevels and ns.ZoneLevels.Decorate then
+                    return ns.ZoneLevels.Decorate(mapID, name)
+                end
                 return name
             end
         end
@@ -2604,6 +2845,11 @@ local coordHost
 local coordLastText
 
 local function SetStockTitleAlpha(map, alpha)
+    -- Title alpha writes taint the map border. A later pin acquire in combat
+    -- then blocks SetPassThroughButtons.
+    if InCombatLockdown and InCombatLockdown() then
+        return
+    end
     local border = map and map.BorderFrame
     if not border then
         return
@@ -2626,6 +2872,8 @@ UpdateWorldCoords = function(map, active)
             coordLabel:Hide()
         end
         coordLastText = nil
+        WM._coordCX, WM._coordCY, WM._coordPX, WM._coordPY = nil, nil, nil, nil
+        WM._coordCursorText, WM._coordPlayerText = nil, nil
         SetStockTitleAlpha(map or _G.WorldMapFrame, 1)
         SetCoordCVars(false)
         return
@@ -2684,8 +2932,17 @@ UpdateWorldCoords = function(map, active)
         end
         if x and y then
             if x >= 0 and x <= 1 and y >= 0 and y <= 1 then
-                cursorText = string_format("Cursor: %.1f, %.1f", x * 100, y * 100)
+                local cxr = math_floor(x * 1000 + 0.5)
+                local cyr = math_floor(y * 1000 + 0.5)
+                if WM._coordMap == mapID and WM._coordCX == cxr and WM._coordCY == cyr and coordLastText then
+                    cursorText = WM._coordCursorText or ""
+                else
+                    cursorText = string_format("Cursor: %.1f, %.1f", x * 100, y * 100)
+                    WM._coordMap, WM._coordCX, WM._coordCY = mapID, cxr, cyr
+                    WM._coordCursorText = cursorText
+                end
             else
+                WM._coordCX, WM._coordCY = nil, nil
                 local cont = Geometry.ContinentIndexForHost(mapID)
                 local contMap = cont and Geometry.ContinentMapIDFor(cont)
                 if contMap and contMap ~= mapID and C_Map and C_Map.GetMapInfoAtPosition then
@@ -2697,6 +2954,9 @@ UpdateWorldCoords = function(map, active)
                             local zx, zy = Geometry.Convert(contMap, hoverID, cx, cy)
                             if zx and zy and zx >= 0 and zx <= 1 and zy >= 0 and zy <= 1 then
                                 local zName = Safe.String(info.name)
+                                if zName and zName ~= "" and ns.ZoneLevels and ns.ZoneLevels.Decorate then
+                                    zName = ns.ZoneLevels.Decorate(hoverID, zName) or zName
+                                end
                                 if zName and zName ~= "" then
                                     cursorText = string_format("%s: %.1f, %.1f", zName, zx * 100, zy * 100)
                                 else
@@ -2710,7 +2970,10 @@ UpdateWorldCoords = function(map, active)
         end
     end
     if C_Map and C_Map.GetPlayerMapPosition then
-        local ok, pos = mapID and pcall(C_Map.GetPlayerMapPosition, mapID, "player")
+        local ok, pos
+        if mapID then
+            ok, pos = pcall(C_Map.GetPlayerMapPosition, mapID, "player")
+        end
         if not (ok and pos and not Safe.IsSecret(pos)) and C_Map.GetBestMapForUnit then
             local okB, bestID = pcall(C_Map.GetBestMapForUnit, "player")
             bestID = okB and Safe.Number(bestID) or nil
@@ -2721,7 +2984,15 @@ UpdateWorldCoords = function(map, active)
         if ok and pos and not Safe.IsSecret(pos) then
             local px, py = Safe.XY(pos)
             if px and py then
-                playerText = string_format("Player: %.1f, %.1f", px * 100, py * 100)
+                local pxr = math_floor(px * 1000 + 0.5)
+                local pyr = math_floor(py * 1000 + 0.5)
+                if WM._coordPX == pxr and WM._coordPY == pyr and WM._coordPlayerText then
+                    playerText = WM._coordPlayerText
+                else
+                    playerText = string_format("Player: %.1f, %.1f", px * 100, py * 100)
+                    WM._coordPX, WM._coordPY = pxr, pyr
+                    WM._coordPlayerText = playerText
+                end
             end
         end
     end
@@ -2747,6 +3018,8 @@ end
 function CanvasProvider:OnHide()
     WM.held = false
     self.host = nil
+    self._drawHost = nil
+    self._drawActive = nil
     self._lastPinScale = nil
     if self.frame then
         self.frame:Hide()
@@ -2766,8 +3039,18 @@ function CanvasProvider:OnCanvasSizeChanged()
     if ViewingBattlegroundMap(self:GetMap()) then
         return
     end
+    local map = self:GetMap()
+    -- Canvas size changes fire when combat starts, including while the map is closed.
+    -- Drawing or refreshing pins then reaches Blizzard Button:SetPassThroughButtons.
+    if not (map and map.IsShown and map:IsShown()) or (InCombatLockdown and InCombatLockdown()) then
+        WM.pendingPinUpdate = true
+        return
+    end
+    if IsEnabled() and map and map:IsShown() and (not self.host or not (self.frame and self.frame:IsShown())) then
+        QueueCoalescedDraw()
+        return
+    end
     if self.host then
-        local map = self:GetMap()
         local canvas = map and map.GetCanvas and map:GetCanvas()
         if canvas then
             UpdateViewportSea(self, Safe.Width(canvas, 1002), Safe.Height(canvas, 668))
@@ -2776,12 +3059,18 @@ function CanvasProvider:OnCanvasSizeChanged()
             return
         end
         self._isleHost = nil
-        self:Draw()
+        self._drawCW = nil
+        QueueCoalescedDraw()
     end
 end
 
 function CanvasProvider:OnCanvasScaleChanged()
     if ViewingBattlegroundMap(self:GetMap()) then
+        return
+    end
+    local scaleMap = self:GetMap()
+    if not (scaleMap and scaleMap.IsShown and scaleMap:IsShown()) or (InCombatLockdown and InCombatLockdown()) then
+        WM.pendingPinUpdate = true
         return
     end
     if not WM.viewSettling then
@@ -2809,17 +3098,28 @@ function CanvasProvider:OnCanvasScaleChanged()
             ApplyMarkerProjection()
         end
     end
+    if IsEnabled() and (not self.host or not (self.frame and self.frame:IsShown())) then
+        QueueCoalescedDraw()
+        return
+    end
     if self.host and self.frame:IsVisible() then
         local map = self:GetMap()
         local canvas = map:GetCanvas()
-        local cw, ch = Safe.Width(canvas, 1002), Safe.Height(canvas, 668)
+        local cw, ch = CanvasPixels(canvas)
+        if not cw then
+            QueuePaintRetry()
+            return
+        end
         local cont = map.GetCanvasContainer and map:GetCanvasContainer()
         local scale = Safe.Number(cont and cont.GetCanvasScale and cont:GetCanvasScale(), 1) or 1
+        RaisePaintedLayers(self)
         UpdateOcean(self, cw, ch)
         UpdateViewportSea(self, cw, ch)
         UpdateLandMasks(self, cw, ch)
         UpdateTiles(self)
         SyncFogToCanvas(self, cw, ch, scale)
+        self._paintCW = cw
+        self._paintCH = ch
         if WM.UpdatePins and not (InCombatLockdown and InCombatLockdown()) then
             local now = GetTime and GetTime() or 0
             if not self._lastPinScale
@@ -2837,6 +3137,11 @@ end
 
 function CanvasProvider:OnCanvasPanChanged()
     if ViewingBattlegroundMap(self:GetMap()) then
+        return
+    end
+    local panMap = self:GetMap()
+    if not (panMap and panMap.IsShown and panMap:IsShown()) or (InCombatLockdown and InCombatLockdown()) then
+        WM.pendingPinUpdate = true
         return
     end
     if not WM.viewSettling then
@@ -2913,7 +3218,37 @@ function WM.SetHeld(held)
     end
 end
 
+function WM.MapCanRefreshPins()
+    local map = _G.WorldMapFrame
+    if not (map and map.IsShown and map:IsShown()) then
+        return false
+    end
+    if InCombatLockdown and InCombatLockdown() then
+        return false
+    end
+    return true
+end
+
+function WM.FlushPendingPins()
+    if not WM.pendingPinUpdate or not WM.MapCanRefreshPins() then
+        return
+    end
+    WM.pendingPinUpdate = nil
+    if WM.RefreshZoom then
+        WM.RefreshZoom()
+    end
+    if provider and provider.Draw then
+        provider:Draw()
+    end
+    RestoreMarkerWorldIcons()
+end
+
 function WM.Refresh()
+    if not WM.MapCanRefreshPins() then
+        WM.pendingPinUpdate = true
+        return
+    end
+    WM.pendingPinUpdate = nil
     if WM.RefreshZoom then
         WM.RefreshZoom()
     end
@@ -2937,8 +3272,16 @@ local function Attach()
         if type(hooksecurefunc) == "function" then
             if WorldMapFrame.OnMapChanged then
                 hooksecurefunc(WorldMapFrame, "OnMapChanged", function()
-                    if provider and provider.RefreshAllData then
-                        provider:RefreshAllData()
+                    if not (WorldMapFrame:IsShown()) or (InCombatLockdown and InCombatLockdown()) then
+                        WM.pendingPinUpdate = true
+                        return
+                    end
+                    if provider then
+                        provider._drawHost = nil
+                        QueueCoalescedDraw()
+                    end
+                    if ns.ZoneLevels and ns.ZoneLevels.RefreshNavBar then
+                        ns.ZoneLevels.RefreshNavBar()
                     end
                     if WM.questFocus and WM.KeepPaintedQuestMap and not WM._keepingPainted and C_Timer and C_Timer.After then
                         C_Timer.After(0, function()
@@ -2951,6 +3294,10 @@ local function Attach()
             end
             if WorldMapFrame.OnCanvasSizeChanged then
                 hooksecurefunc(WorldMapFrame, "OnCanvasSizeChanged", function()
+                    if not (WorldMapFrame:IsShown()) or (InCombatLockdown and InCombatLockdown()) then
+                        WM.pendingPinUpdate = true
+                        return
+                    end
                     if provider and provider.OnCanvasSizeChanged then
                         provider:OnCanvasSizeChanged()
                     end
@@ -2958,6 +3305,10 @@ local function Attach()
             end
             if WorldMapFrame.OnCanvasScaleChanged then
                 hooksecurefunc(WorldMapFrame, "OnCanvasScaleChanged", function()
+                    if not (WorldMapFrame:IsShown()) or (InCombatLockdown and InCombatLockdown()) then
+                        WM.pendingPinUpdate = true
+                        return
+                    end
                     if provider and provider.OnCanvasScaleChanged then
                         provider:OnCanvasScaleChanged()
                     end
@@ -2965,22 +3316,64 @@ local function Attach()
             end
             if WorldMapFrame.OnCanvasPanChanged then
                 hooksecurefunc(WorldMapFrame, "OnCanvasPanChanged", function()
+                    if not (WorldMapFrame:IsShown()) or (InCombatLockdown and InCombatLockdown()) then
+                        WM.pendingPinUpdate = true
+                        return
+                    end
                     if provider and provider.OnCanvasPanChanged then
                         provider:OnCanvasPanChanged()
                     end
                 end)
             end
+            if WorldMapFrame.Maximize then
+                hooksecurefunc(WorldMapFrame, "Maximize", function()
+                    if not (WorldMapFrame:IsShown()) or (InCombatLockdown and InCombatLockdown()) then
+                        WM.pendingPinUpdate = true
+                        return
+                    end
+                    if provider then
+                        InvalidateTilePlacement(provider)
+                        provider:Draw()
+                        QueuePaintRetry()
+                    end
+                end)
+            end
+            if WorldMapFrame.Minimize then
+                hooksecurefunc(WorldMapFrame, "Minimize", function()
+                    if not (WorldMapFrame:IsShown()) or (InCombatLockdown and InCombatLockdown()) then
+                        WM.pendingPinUpdate = true
+                        return
+                    end
+                    if provider then
+                        InvalidateTilePlacement(provider)
+                        provider:Draw()
+                        QueuePaintRetry()
+                    end
+                end)
+            end
         end
         ns.AfterWorldMapShow(function()
+            if WM._fogEvents then
+                pcall(WM._fogEvents.RegisterEvent, WM._fogEvents, "MAP_EXPLORATION_UPDATED")
+            end
+            if WM.pendingPinUpdate then
+                WM.pendingPinUpdate = nil
+                if WM.RefreshZoom then
+                    WM.RefreshZoom()
+                end
+            end
             HideMarkerMapButtons()
             QueueMarkerRestore()
+            if WM._coordWatch then
+                WM._coordWatch:Show()
+            end
             if provider and provider.OnShow then
                 provider:OnShow()
             end
-            QueuePaintRetry()
+            if ns.ZoneLevels and ns.ZoneLevels.RefreshNavBar then
+                ns.ZoneLevels.RefreshNavBar()
+            end
             if C_Timer and C_Timer.After then
-                C_Timer.After(0, HideMarkerMapButtons)
-                C_Timer.After(0.2, HideMarkerMapButtons)
                 C_Timer.After(0.2, function()
                     if WM.RefreshMapIcons then
                         WM.RefreshMapIcons()
@@ -2989,6 +3382,12 @@ local function Attach()
             end
         end)
         ns.AfterWorldMapHide(function()
+            if WM._fogEvents then
+                pcall(WM._fogEvents.UnregisterEvent, WM._fogEvents, "MAP_EXPLORATION_UPDATED")
+            end
+            if WM._coordWatch then
+                WM._coordWatch:Hide()
+            end
             if provider and provider.OnHide then
                 provider:OnHide()
             end
@@ -3004,27 +3403,36 @@ local function Attach()
     WM.provider = provider
     if not WM._coordWatch then
         WM._coordWatch = CreateFrame("Frame", nil, WorldMapFrame)
-        WM._coordWatch:SetScript("OnUpdate", function(_, elapsed)
+        WM._coordWatch:SetScript("OnUpdate", function(self, elapsed)
             local map = _G.WorldMapFrame
             if not (map and map:IsShown() and provider) then
+                self:Hide()
                 return
             end
             if not provider.host then
-                if IsEnabled() then
+                WM._hostRetryAcc = (WM._hostRetryAcc or 0) + (elapsed or 0)
+                if WM._hostRetryAcc >= 0.25 and IsEnabled() then
+                    WM._hostRetryAcc = 0
+                    -- Opening the map still needs one paint, including in combat.
                     provider:Draw()
                 end
                 return
             end
             local dt = elapsed or 0
             WM._cursorAcc = (WM._cursorAcc or 0) + dt
-            if WM._cursorAcc >= 0.033 then
+            if WM._cursorAcc >= 0.15 then
                 WM._cursorAcc = 0
                 if not WM.held and not WM.viewMoving then
                     UpdateWorldCoords(map, true)
                 end
             end
+            if InCombatLockdown and InCombatLockdown() then
+                -- Keep the already painted map and player arrow. Heavy tile,
+                -- sea, and route redraws wait until combat ends.
+                return
+            end
             WM._coordAcc = (WM._coordAcc or 0) + dt
-            if WM._coordAcc < 0.1 then
+            if WM._coordAcc < 0.12 then
                 return
             end
             WM._coordAcc = 0
@@ -3038,8 +3446,11 @@ local function Attach()
                     local scale = Safe.Number(container.GetCanvasScale and container:GetCanvasScale(), 0) or 0
                     local sx = Safe.Number(container.GetHorizontalScroll and container:GetHorizontalScroll(), 0) or 0
                     local sy = Safe.Number(container.GetVerticalScroll and container:GetVerticalScroll(), 0) or 0
-                    local moved = provider._watchLeft ~= left or provider._watchTop ~= top
-                        or provider._watchScale ~= scale or provider._watchSX ~= sx or provider._watchSY ~= sy
+                    local moved = (not provider._watchLeft) or (left and math_abs(provider._watchLeft - left) > 0.4)
+                        or (top and provider._watchTop and math_abs(provider._watchTop - top) > 0.4)
+                        or (scale and provider._watchScale and math_abs(provider._watchScale - scale) > 0.002)
+                        or (sx and provider._watchSX and math_abs(provider._watchSX - sx) > 0.4)
+                        or (sy and provider._watchSY and math_abs(provider._watchSY - sy) > 0.4)
                     provider._watchLeft, provider._watchTop = left, top
                     provider._watchScale, provider._watchSX, provider._watchSY = scale, sx, sy
                     if moved then
@@ -3050,18 +3461,26 @@ local function Attach()
                 end
             end
         end)
+        if not WorldMapFrame:IsShown() then
+            WM._coordWatch:Hide()
+        end
     end
     if not WM._fogEvents then
         WM._fogEvents = CreateFrame("Frame")
-        WM._fogEvents:RegisterEvent("MAP_EXPLORATION_UPDATED")
         WM._fogEvents:RegisterEvent("PLAYER_ENTERING_WORLD")
         WM._fogEvents:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+        if WorldMapFrame and WorldMapFrame:IsShown() then
+            WM._fogEvents:RegisterEvent("MAP_EXPLORATION_UPDATED")
+        end
         WM._fogEvents:SetScript("OnEvent", function()
             if WM.ClearFogCache then
                 WM.ClearFogCache()
             end
             if WM.ClearExploreCache then
                 WM.ClearExploreCache()
+            end
+            if InCombatLockdown and InCombatLockdown() then
+                return
             end
             if provider and provider.Draw then
                 provider:Draw()
@@ -3079,7 +3498,9 @@ loader:RegisterEvent("ADDON_LOADED")
 loader:RegisterEvent("PLAYER_REGEN_ENABLED")
 loader:SetScript("OnEvent", function(self, event, name)
     if event == "PLAYER_REGEN_ENABLED" then
-        if provider and WorldMapFrame and WorldMapFrame:IsShown() then
+        if WM.pendingPinUpdate and WM.FlushPendingPins then
+            WM.FlushPendingPins()
+        elseif provider and WorldMapFrame and WorldMapFrame:IsShown() then
             provider:Draw()
             if WM.RefreshMapIcons then
                 WM.RefreshMapIcons()

@@ -2,7 +2,8 @@ local _, ns = ...
 ns.DungeonEntrances = {
 [33]={c=0,x=-231.0,y=1571.6,lo=22,hi=30},
 [34]={c=0,x=-8762.4,y=848.0,lo=24,hi=32},
-[36]={c=0,x=-11207.8,y=1681.2,lo=17,hi=26},
+-- Deadmines entrance sits at the Moonbrook mine doorway (42.5, 71.7 on Westfall map 1436).
+[36]={c=0,x=-11073.0,y=1529.2,lo=17,hi=26,map=1436,u=0.425,v=0.717},
 [43]={c=1,x=-751.1,y=-2209.2,lo=17,hi=24},
 [47]={c=1,x=-4459.4,y=-1660.2,lo=29,hi=38},
 [48]={c=1,x=4249.1,y=748.4,lo=24,hi=32},
@@ -10,16 +11,23 @@ ns.DungeonEntrances = {
 [90]={c=0,x=-5162.7,y=931.6,lo=29,hi=38},
 [109]={c=0,x=-10170.1,y=-3996.0,lo=50,hi=56},
 [129]={c=1,x=-4662.9,y=-2535.9,lo=37,hi=46},
-[189]={c=0,x=2892.2,y=-811.3,lo=26,hi=45},
+[1891]={c=0,x=2892.0,y=-800.0,lo=29,hi=34},
+[1892]={c=0,x=2872.0,y=-828.0,lo=32,hi=38},
+[1893]={c=0,x=2912.0,y=-828.0,lo=34,hi=40},
+[1894]={c=0,x=2912.0,y=-805.0,lo=36,hi=42},
 [209]={c=1,x=-6790.6,y=-2891.3,lo=44,hi=54},
-[229]={c=0,x=-7522.5,y=-1233.0,lo=55,hi=60},
+[2291]={c=0,x=-7528.0,y=-1245.0,lo=55,hi=60},
+[2292]={c=0,x=-7516.0,y=-1221.0,lo=55,hi=60},
 [230]={c=0,x=-7490.0,y=-1095.0,lo=52,hi=60},
 [249]={c=1,x=-4753.3,y=-3752.4,raid=true,lo=60,hi=60},
 [289]={c=0,x=1274.8,y=-2552.6,lo=58,hi=60},
-[329]={c=0,x=3392.3,y=-3378.5,lo=58,hi=60},
+[3291]={c=0,x=3392.3,y=-3378.5,lo=58,hi=60},
+[3292]={c=0,x=3233.0,y=-4047.0,lo=58,hi=60},
 [349]={c=1,x=-1432.7,y=2925.0,lo=46,hi=55},
 [389]={c=1,x=1816.8,y=-4423.4,lo=13,hi=18},
-[429]={c=1,x=-3765.0,y=1130.0,lo=55,hi=60},
+[4291]={c=1,x=-3740.0,y=950.0,lo=55,hi=60},
+[4292]={c=1,x=-3740.0,y=1252.0,lo=55,hi=60},
+[4293]={c=1,x=-3528.0,y=1102.0,lo=55,hi=60},
 [2959]={c=0,x=216.7,y=316.7,lo=28,hi=33},
 [2970]={c=0,x=-12362.5,y=888.0,lo=35,hi=42},
 [2974]={c=1,x=4250.0,y=-5283.3,lo=55,hi=60},
@@ -30,14 +38,9 @@ ns.DungeonEntrances = {
 [2999]={c=0,x=1650.0,y=250.0,lo=15,hi=20},
 [3001]={c=1,x=-5750.0,y=-1216.7,lo=58,hi=60},
 [3039]={c=0,x=-7316.7,y=-4250.0,lo=40,hi=45},
-[3052]={c=1,x=4850.0,y=-3392.0,raid=true,lo=60,hi=60},
+[3052]={c=1,x=5818.0,y=-3918.0,raid=true,lo=60,hi=60,label="10-player Raid"},
 [3065]={c=0,x=-5021.0,y=-834.1,lo=13,hi=18},
 }
 
--- Dire Maul wing doors. North stays on the entrance that already shows on the map.
--- West and East sit in the side gates, level with those openings.
-ns.DungeonWingPortals = {
-    { id = 429, name = "Dire Maul (North)", c = 1, x = -3528.0, y = 1102.0, floor = 1, lo = 55, hi = 60 },
-    { id = 429, name = "Dire Maul (West)", c = 1, x = -3740.0, y = 1252.0, floor = 2, lo = 55, hi = 60 },
-    { id = 429, name = "Dire Maul (East)", c = 1, x = -3740.0, y = 950.0, floor = 5, lo = 55, hi = 60 },
-}
+-- Dire Maul wings are standalone entries (4291 East, 4292 West, 4293 North) in ns.DungeonEntrances.
+ns.DungeonWingPortals = {}

@@ -35,9 +35,46 @@ local boxes = {}
 local worldRects = {}
 local zoneContinentCache = {}
 local placesCache = {}
+-- Zephras Isle is a world-map child. Its satellite view uses the island
+-- artwork bounds, not a Kalimdor continent crop.
+local SATELLITE_ZONE_CONTINENT = {
+    [2521] = 1,
+}
+local SATELLITE_ZONE_RECT = {
+    [2521] = { 0.3422166293810589, 0.38852535421400366, 0.5855390100671141, 0.6727873322147651 },
+}
 
 function Geometry.WorldMapID()
     return WORLD_MAP_ID
+end
+
+local function ReadWorldPos(mapID, u, v)
+    if not (C_Map and C_Map.GetWorldPosFromMapPos and CreateVector2D) then
+        return nil
+    end
+    local ok, continent, pos = pcall(C_Map.GetWorldPosFromMapPos, mapID, CreateVector2D(u, v))
+    if not ok then
+        return nil
+    end
+    continent = Safe.Number(continent)
+    if not continent or not pos or Safe.IsSecret(pos) then
+        return nil
+    end
+    local x, y = pos:GetXY()
+    x, y = Safe.Number(x), Safe.Number(y)
+    if not (x and y) then
+        return nil
+    end
+    return continent, x, y
+end
+
+local function StoreBox(mapID, continent, x0, y0, x1, y1)
+    if not (continent and x0 and y0 and x1 and y1 and x1 ~= x0 and y1 ~= y0) then
+        return nil
+    end
+    local b = { continent = continent, x0 = x0, y0 = y0, x1 = x1, y1 = y1 }
+    boxes[mapID] = b
+    return b
 end
 
 function Geometry.GetBox(mapID)
@@ -49,25 +86,22 @@ function Geometry.GetBox(mapID)
     if b then
         return b
     end
-    if not (C_Map and C_Map.GetWorldPosFromMapPos and CreateVector2D) then
-        return nil
+    local c0, x0, y0 = ReadWorldPos(mapID, 0, 0)
+    local c1, x1, y1 = ReadWorldPos(mapID, 1, 1)
+    if c0 and c1 and c0 == c1 then
+        b = StoreBox(mapID, c0, x0, y0, x1, y1)
+        if b then
+            return b
+        end
     end
-    local ok0, c0, p0 = pcall(C_Map.GetWorldPosFromMapPos, mapID, CreateVector2D(0, 0))
-    local ok1, c1, p1 = pcall(C_Map.GetWorldPosFromMapPos, mapID, CreateVector2D(1, 1))
-    if not (ok0 and ok1) then
-        return nil
-    end
-    c0, c1 = Safe.Number(c0), Safe.Number(c1)
-    if not c0 or not c1 or c0 ~= c1 or not p0 or not p1 or Safe.IsSecret(p0) or Safe.IsSecret(p1) then
-        return nil
-    end
-    local x0, y0 = p0:GetXY()
-    local x1, y1 = p1:GetXY()
-    x0, y0, x1, y1 = Safe.Number(x0), Safe.Number(y0), Safe.Number(x1), Safe.Number(y1)
-    if x0 and y0 and x1 and y1 and x1 ~= x0 and y1 ~= y0 then
-        b = { continent = c0, x0 = x0, y0 = y0, x1 = x1, y1 = y1 }
-        boxes[mapID] = b
-        return b
+    -- Floating-isle corners can miss the world query. Sample inside the map
+    -- and stretch those points back to the full 0-1 box.
+    local cA, xA, yA = ReadWorldPos(mapID, 0.1, 0.1)
+    local cB, xB, yB = ReadWorldPos(mapID, 0.9, 0.9)
+    if cA and cB and cA == cB and xA and xB and yA and yB and xB ~= xA and yB ~= yA then
+        local dx = (xB - xA) / 0.8
+        local dy = (yB - yA) / 0.8
+        return StoreBox(mapID, cA, xA - 0.1 * dx, yA - 0.1 * dy, xA + 0.9 * dx, yA + 0.9 * dy)
     end
     return nil
 end
@@ -97,6 +131,79 @@ function Geometry.ContinentMapIDFor(mapIndex)
     return nil
 end
 
+local function ContinentFromParentChain(mapID)
+    if not (C_Map and C_Map.GetMapInfo) then
+        return nil
+    end
+    local seen = {}
+    local id = mapID
+    for _ = 1, 8 do
+        if not id or seen[id] then
+            return nil
+        end
+        seen[id] = true
+        if CONTINENTS[id] ~= nil then
+            return CONTINENTS[id]
+        end
+        local ok, info = pcall(C_Map.GetMapInfo, id)
+        if not ok or type(info) ~= "table" or Safe.IsSecret(info) then
+            return nil
+        end
+        id = Safe.Number(info.parentMapID)
+    end
+    return nil
+end
+
+local function WorldMapPosFromContinent(contIdx, wx, wy)
+    if not (contIdx and wx and wy and C_Map and C_Map.GetMapPosFromWorldPos and CreateVector2D) then
+        return nil, nil
+    end
+    local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, contIdx, CreateVector2D(wx, wy), WORLD_MAP_ID)
+    if not ok or not pos or Safe.IsSecret(pos) then
+        return nil, nil
+    end
+    local u, v = pos:GetXY()
+    return Safe.Number(u), Safe.Number(v)
+end
+
+local function ContinentIndexFromWorldUV(u, v)
+    if not (u and v) then
+        return nil
+    end
+    local best, bestArea
+    for contMap, idx in pairs(CONTINENTS) do
+        local l, r, t, b = Geometry.GetWorldRect(contMap)
+        if l and r and t and b and u >= l and u <= r and v >= t and v <= b then
+            local area = (r - l) * (b - t)
+            if not bestArea or area < bestArea then
+                best, bestArea = idx, area
+            end
+        end
+    end
+    if best ~= nil then
+        return best
+    end
+    local side = Geometry.Side and Geometry.Side(u)
+    return side and CONTINENTS[side] or nil
+end
+
+local function ContinentIndexForWorldChild(mapID)
+    local box = Geometry.GetBox(mapID)
+    if not box then
+        return SATELLITE_ZONE_CONTINENT[mapID]
+    end
+    local wx = (box.x0 + box.x1) * 0.5
+    local wy = (box.y0 + box.y1) * 0.5
+    local u, v = WorldMapPosFromContinent(box.continent, wx, wy)
+    if not (u and v) then
+        u, v = WorldMapPosFromContinent(1, wx, wy)
+    end
+    if not (u and v) then
+        u, v = WorldMapPosFromContinent(0, wx, wy)
+    end
+    return ContinentIndexFromWorldUV(u, v) or SATELLITE_ZONE_CONTINENT[mapID]
+end
+
 function Geometry.ContinentIndexForHost(mapID)
     mapID = Safe.Number(mapID)
     if not mapID then
@@ -108,22 +215,35 @@ function Geometry.ContinentIndexForHost(mapID)
     if zoneContinentCache[mapID] ~= nil then
         return zoneContinentCache[mapID] or nil
     end
+    local explicit = SATELLITE_ZONE_CONTINENT[mapID]
     if not (C_Map and C_Map.GetMapInfo) then
-        return nil
+        return explicit
     end
     local ok, info = pcall(C_Map.GetMapInfo, mapID)
     if not ok or type(info) ~= "table" or Safe.IsSecret(info) then
-        return nil
+        return explicit
     end
     local mType = Safe.Number(info.mapType)
     local parentID = Safe.Number(info.parentMapID)
-    local contIdx = false
-    if mType == (Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3) and parentID and CONTINENTS[parentID] ~= nil then
+    local chainCont = ContinentFromParentChain(parentID or mapID)
+    local contIdx = explicit
+    local zoneType = Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3
+    if not contIdx and (mType == zoneType or chainCont ~= nil or parentID == WORLD_MAP_ID) then
         local b = Geometry.GetBox(mapID)
-        if b and b.continent == CONTINENTS[parentID] then
-            contIdx = b.continent
+        if b and (b.continent == 0 or b.continent == 1) then
+            if chainCont == nil or chainCont == b.continent then
+                contIdx = b.continent
+            end
+        elseif chainCont ~= nil and b then
+            -- Forever zones can report a non-classic continent index.
+            contIdx = chainCont
+        elseif chainCont ~= nil and parentID and CONTINENTS[parentID] ~= nil then
+            contIdx = chainCont
+        elseif parentID == WORLD_MAP_ID then
+            -- Zephras Isle and any other world-map child never reach EK/Kalimdor.
+            contIdx = ContinentIndexForWorldChild(mapID)
         end
-    elseif CITIES[mapID] then
+    elseif not contIdx and CITIES[mapID] then
         local outerInfo = pcall(C_Map.GetMapInfo, CITIES[mapID])
         if outerInfo then
             local b = Geometry.GetBox(mapID)
@@ -132,8 +252,11 @@ function Geometry.ContinentIndexForHost(mapID)
             end
         end
     end
-    zoneContinentCache[mapID] = contIdx
-    return contIdx or nil
+    if contIdx then
+        zoneContinentCache[mapID] = contIdx
+        return contIdx
+    end
+    return explicit
 end
 
 function Geometry.IsSupportedHost(mapID)
@@ -154,6 +277,11 @@ function Geometry.GetWorldRect(mapID)
     end
     if mapID == WORLD_MAP_ID then
         return 0, 1, 0, 1
+    end
+    -- Zephras Isle uses its own island artwork. Do not crop it from Kalimdor.
+    local isleRect = SATELLITE_ZONE_RECT[mapID]
+    if isleRect then
+        return isleRect[1], isleRect[2], isleRect[3], isleRect[4]
     end
     local cached = worldRects[mapID]
     if cached then
@@ -189,23 +317,67 @@ function Geometry.GetWorldRect(mapID)
     if not contMap then
         return nil
     end
+
+    local parentID
+    if C_Map and C_Map.GetMapInfo then
+        local ok, info = pcall(C_Map.GetMapInfo, mapID)
+        if ok and type(info) == "table" and not Safe.IsSecret(info) then
+            parentID = Safe.Number(info.parentMapID)
+        end
+    end
+    local box = Geometry.GetBox(mapID)
+    if parentID == WORLD_MAP_ID or SATELLITE_ZONE_CONTINENT[mapID] then
+        local x0, y0 = Geometry.MapToWorld(mapID, 0, 0)
+        local x1, y1 = Geometry.MapToWorld(mapID, 1, 1)
+        if x0 and y0 and x1 and y1 then
+            local srcCont = box and box.continent
+            local u0, v0 = WorldMapPosFromContinent(srcCont, x0, y0)
+            local u1, v1 = WorldMapPosFromContinent(srcCont, x1, y1)
+            if not (u0 and v0 and u1 and v1) then
+                u0, v0 = WorldMapPosFromContinent(zoneCont, x0, y0)
+                u1, v1 = WorldMapPosFromContinent(zoneCont, x1, y1)
+            end
+            if u0 and v0 and u1 and v1 then
+                local left, right = math_min(u0, u1), math_max(u0, u1)
+                local top, bottom = math_min(v0, v1), math_max(v0, v1)
+                if right > left and bottom > top then
+                    cached = { left, right, top, bottom }
+                    worldRects[mapID] = cached
+                    return cached[1], cached[2], cached[3], cached[4]
+                end
+            end
+        end
+        -- A world-map child on a non-classic continent cannot be cropped
+        -- through Kalimdor or Eastern Kingdoms world coordinates.
+        if box and box.continent ~= 0 and box.continent ~= 1 then
+            local fallback = SATELLITE_ZONE_RECT[mapID]
+            if fallback then
+                return fallback[1], fallback[2], fallback[3], fallback[4]
+            end
+            return nil
+        end
+    end
+
     local cl, cr, ct, cb = Geometry.GetWorldRect(contMap)
-    if not cl then
-        return nil
+    if cl then
+        local x0, y0 = Geometry.MapToWorld(mapID, 0, 0)
+        local x1, y1 = Geometry.MapToWorld(mapID, 1, 1)
+        if x0 and y0 and x1 and y1 then
+            local u0, v0 = Geometry.WorldToMap(contMap, x0, y0)
+            local u1, v1 = Geometry.WorldToMap(contMap, x1, y1)
+            if u0 and v0 and u1 and v1 then
+                cached = { cl + u0 * (cr - cl), cl + u1 * (cr - cl), ct + v0 * (cb - ct), ct + v1 * (cb - ct) }
+                worldRects[mapID] = cached
+                return cached[1], cached[2], cached[3], cached[4]
+            end
+        end
     end
-    local x0, y0 = Geometry.MapToWorld(mapID, 0, 0)
-    local x1, y1 = Geometry.MapToWorld(mapID, 1, 1)
-    if not (x0 and y0 and x1 and y1) then
-        return nil
+
+    local fallback = SATELLITE_ZONE_RECT[mapID]
+    if fallback then
+        return fallback[1], fallback[2], fallback[3], fallback[4]
     end
-    local u0, v0 = Geometry.WorldToMap(contMap, x0, y0)
-    local u1, v1 = Geometry.WorldToMap(contMap, x1, y1)
-    if not (u0 and v0 and u1 and v1) then
-        return nil
-    end
-    cached = { cl + u0 * (cr - cl), cl + u1 * (cr - cl), ct + v0 * (cb - ct), ct + v1 * (cb - ct) }
-    worldRects[mapID] = cached
-    return cached[1], cached[2], cached[3], cached[4]
+    return nil
 end
 
 function Geometry.Convert(fromMapID, toMapID, u, v)
@@ -239,8 +411,11 @@ function Geometry.GetLandPlaces(mapIndex, hostMapID)
         return nil
     end
     placesCache[mapIndex] = placesCache[mapIndex] or {}
-    if placesCache[mapIndex][hostMapID] then
-        return placesCache[mapIndex][hostMapID]
+    local hl, hr, ht, hb = Geometry.GetWorldRect(hostMapID)
+    local sig = hl and (hl .. ":" .. hr .. ":" .. ht .. ":" .. hb) or nil
+    local cachedPlaces = placesCache[mapIndex][hostMapID]
+    if cachedPlaces and cachedPlaces._sig == sig then
+        return cachedPlaces
     end
     local out = {}
     for lvl, lod in pairs(lc.lods) do
@@ -251,6 +426,7 @@ function Geometry.GetLandPlaces(mapIndex, hostMapID)
         end
         out[lvl] = { u0 = u0, v0 = v0, du = (u1 - u0) / lod.width, dv = (v1 - v0) / lod.height }
     end
+    out._sig = sig
     placesCache[mapIndex][hostMapID] = out
     return out
 end
@@ -312,6 +488,8 @@ end
 function Geometry.ClearCache()
     worldRects = {}
     placesCache = {}
+    zoneContinentCache = {}
+    boxes = {}
 end
 
 function Geometry.Reach()

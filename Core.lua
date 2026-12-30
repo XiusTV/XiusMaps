@@ -31,41 +31,83 @@ ns.Options = {}
 
 -- HookScript on the world map taints the frame. A later pin refresh, including
 -- the one that can happen when combat starts, then blocks SetPassThroughButtons.
--- These run after the map's own show and hide, and leave the map frame alone.
-function ns.AfterWorldMapShow(callback)
+-- XML <OnShow method="OnShow"/> binds the original C++ handler so hooksecurefunc
+-- on map.OnShow alone can miss map opens; EventRegistry "WorldMapOnShow"/"WorldMapOnHide"
+-- fires reliably from Blizzard's WorldMapMixin without tainting WorldMapFrame.
+local wmShowCbs = {}
+local wmHideCbs = {}
+local wmHooksInstalled = false
+local wmLastShowT = -1
+local wmLastHideT = -1
+
+local function FireWorldMapCallbacks(list, isShow)
+    local now = GetTime and GetTime() or 0
+    if isShow then
+        if now == wmLastShowT then
+            return
+        end
+        wmLastShowT = now
+    else
+        if now == wmLastHideT then
+            return
+        end
+        wmLastHideT = now
+    end
+    for i = 1, #list do
+        pcall(list[i])
+    end
+end
+
+local function EnsureWorldMapHooks()
+    if wmHooksInstalled then
+        return
+    end
+    local hookedAny = false
+    if EventRegistry and type(EventRegistry.RegisterCallback) == "function" then
+        EventRegistry:RegisterCallback("WorldMapOnShow", function()
+            FireWorldMapCallbacks(wmShowCbs, true)
+        end, ns)
+        EventRegistry:RegisterCallback("WorldMapOnHide", function()
+            FireWorldMapCallbacks(wmHideCbs, false)
+        end, ns)
+        hookedAny = true
+    end
     local map = _G.WorldMapFrame
+    if map and type(hooksecurefunc) == "function" then
+        if type(map.OnShow) == "function" then
+            hooksecurefunc(map, "OnShow", function()
+                FireWorldMapCallbacks(wmShowCbs, true)
+            end)
+            hookedAny = true
+        end
+        if type(map.OnHide) == "function" then
+            hooksecurefunc(map, "OnHide", function()
+                FireWorldMapCallbacks(wmHideCbs, false)
+            end)
+            hookedAny = true
+        end
+    end
+    if hookedAny then
+        wmHooksInstalled = true
+    end
+end
+
+function ns.AfterWorldMapShow(callback)
     if type(callback) ~= "function" then
         return false
     end
-    if map and type(map.OnShow) == "function" and type(hooksecurefunc) == "function" then
-        hooksecurefunc(map, "OnShow", callback)
-        return true
-    end
-    if EventRegistry and type(EventRegistry.RegisterCallback) == "function" then
-        EventRegistry:RegisterCallback("WorldMapOnShow", function()
-            callback()
-        end, ns)
-        return true
-    end
-    return false
+    EnsureWorldMapHooks()
+    wmShowCbs[#wmShowCbs + 1] = callback
+    return wmHooksInstalled
 end
 
 function ns.AfterWorldMapHide(callback)
-    local map = _G.WorldMapFrame
     if type(callback) ~= "function" then
         return false
     end
-    if map and type(map.OnHide) == "function" and type(hooksecurefunc) == "function" then
-        hooksecurefunc(map, "OnHide", callback)
-        return true
-    end
-    if EventRegistry and type(EventRegistry.RegisterCallback) == "function" then
-        EventRegistry:RegisterCallback("WorldMapOnHide", function()
-            callback()
-        end, ns)
-        return true
-    end
-    return false
+    EnsureWorldMapHooks()
+    wmHideCbs[#wmHideCbs + 1] = callback
+    return wmHooksInstalled
 end
 
 local Safe = ns.Safe
@@ -93,6 +135,7 @@ Data.DEFAULTS = {
         showRoutes = true,
         scale = 1.0,
         pos = nil,
+        continentFilter = "all",
     },
     flight = {
         enabled = true,
@@ -105,6 +148,8 @@ Data.DEFAULTS = {
         showDungeons = true,
         showUnknownNodes = true,
         showFlightTimer = true,
+        flightFlash = true,
+        flightWarnSeconds = 8,
         centerOnCurrent = false,
         width = 475,
         height = 790,
@@ -704,6 +749,9 @@ function ns.Print(msg)
 end
 
 function ns.ApplyWorldSettings()
+    if ns.WorldMap then
+        ns.WorldMap.pinsDirty = true
+    end
     if ns.WorldMap and ns.WorldMap.ClearFogCache then
         ns.WorldMap.ClearFogCache()
     end
@@ -712,6 +760,9 @@ function ns.ApplyWorldSettings()
     end
     if ns.WorldMap and ns.WorldMap.RefreshQuestPane then
         ns.WorldMap.RefreshQuestPane()
+    end
+    if ns.WorldMap and ns.WorldMap.ClassicQuestLog and ns.WorldMap.ClassicQuestLog.ApplySetting then
+        ns.WorldMap.ClassicQuestLog.ApplySetting()
     end
 end
 

@@ -7,6 +7,8 @@
 local addonName, ns = ...
 
 local pcall = pcall
+local pairs = pairs
+local type = type
 local CreateFrame = CreateFrame
 local math_floor = math.floor
 local tonumber = tonumber
@@ -91,6 +93,10 @@ local function BuildWorld(api, w)
         w.showExplorePins = v and true or false
         ns.ApplyWorldSettings()
     end)
+    api:AddCheckbox("Use Classic Quest Log (decoupled)", function() return w.classicQuestLog == true end, function(v)
+        w.classicQuestLog = v and true or false
+        ns.ApplyWorldSettings()
+    end, "Open a standalone Classic two-pane Quest Log window with L instead of attaching the Quest Log to the World Map. Applies immediately out of combat.")
     api:AddSection("Shops & Trainers")
     api:AddCheckbox("Shops, trainers, and vendors", function() return w.showServices ~= false end, function(v)
         w.showServices = v and true or false
@@ -201,6 +207,9 @@ local function BuildFlight(api, f)
     api:AddCheckbox("In-flight timer", function() return f.showFlightTimer ~= false end, function(v)
         f.showFlightTimer = v and true or false
         ApplyFlight()
+    end)
+    api:AddCheckbox("Flash taskbar before landing", function() return f.flightFlash ~= false end, function(v)
+        f.flightFlash = v and true or false
     end)
     api:AddCheckbox("Player arrow", function() return f.showPlayerArrow ~= false end, function(v)
         f.showPlayerArrow = v and true or false
@@ -366,8 +375,46 @@ function Options.Setup()
         hidePageTitle = true,
         activeSubTab = "world",
         subTabs = SUB_TABS,
+        defaults = ns.Data and ns.Data.DEFAULTS,
         getDB = function()
             return ns.GetDB()
+        end,
+        resetLabel = "Defaults",
+        resetTip = "Restore world, dungeon, flight, and GPS options. Learned flight times and service caches are kept.",
+        onResetDefaults = function()
+            local db = ns.GetDB()
+            local defaults = ns.Data and ns.Data.DEFAULTS
+            if type(db) ~= "table" or type(defaults) ~= "table" then
+                return
+            end
+            local keepFlight = db.flight
+            local keepTimes = type(keepFlight) == "table" and keepFlight.flightTimes or nil
+            local keepServices = type(keepFlight) == "table" and keepFlight.services or nil
+            local keepGathering = type(keepFlight) == "table" and keepFlight.gathering or nil
+            local keepTrainers = type(keepFlight) == "table" and keepFlight.trainerOpen or nil
+            local function CopyReset(dst, src)
+                for key, value in pairs(src) do
+                    if type(value) == "table" then
+                        dst[key] = {}
+                        CopyReset(dst[key], value)
+                    else
+                        dst[key] = value
+                    end
+                end
+            end
+            CopyReset(db, defaults)
+            if type(db.flight) == "table" then
+                if type(keepTimes) == "table" then db.flight.flightTimes = keepTimes end
+                if type(keepServices) == "table" then db.flight.services = keepServices end
+                if type(keepGathering) == "table" then db.flight.gathering = keepGathering end
+                if type(keepTrainers) == "table" then db.flight.trainerOpen = keepTrainers end
+            end
+            if ns.InitDB then
+                ns.InitDB()
+            end
+            if ns.ApplyWorldSettings then ns.ApplyWorldSettings() end
+            if ns.ApplyDungeonSettings then ns.ApplyDungeonSettings() end
+            if ns.ApplyFlightSettings then ns.ApplyFlightSettings() end
         end,
         buildContent = function(_, api, spec, tabId)
             local subTab = tabId or (spec and spec.activeSubTab) or "world"

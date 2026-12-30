@@ -6,8 +6,10 @@
 local _, ns = ...
 
 local ipairs = ipairs
+local pairs = pairs
 local pcall = pcall
 local type = type
+local table_sort = table.sort
 local math_min = math.min
 local math_max = math.max
 local string_format = string.format
@@ -44,11 +46,7 @@ local TABS = {
 local SHOW_ITEMS = {
     { key = "showQuests", label = "Quests" },
     { key = "showBosses", label = "Bosses" },
-    { key = "showGathering", label = "Gathering" },
     { key = "showNPCs", label = "NPCs" },
-    { key = "showInteriors", label = "Interiors" },
-    { key = "showGroup", label = "Group members" },
-    { key = "showOtherFaction", label = "Other faction places" },
 }
 
 local GOLD = { 1.0, 0.82, 0.0 }
@@ -311,12 +309,45 @@ local function BuildQuests()
     return y + 8
 end
 
+local function ItemNames(rec)
+    local names = {}
+    local list = rec and (rec.itemList or rec.items)
+    if type(list) ~= "table" then
+        return names
+    end
+    if list[1] ~= nil then
+        for i = 1, #list do
+            local row = list[i]
+            local name = type(row) == "table" and row.name or row
+            if type(name) == "string" and name ~= "" then
+                names[#names + 1] = name
+            end
+        end
+        return names
+    end
+    local source = (rec and rec.itemIndex) or list
+    if type(source) ~= "table" then
+        return names
+    end
+    for _, name in pairs(source) do
+        if type(name) == "string" and name ~= "" then
+            names[#names + 1] = name
+        end
+    end
+    table_sort(names)
+    return names
+end
+
 local function ServiceMatches(rec)
+    if type(rec) ~= "table" then
+        return false
+    end
     if Matches(rec.name) or Matches(rec.zone) or Matches(rec.title) then
         return true
     end
-    for _, item in ipairs(rec.items or {}) do
-        if Matches(item.name) then
+    local names = ItemNames(rec)
+    for i = 1, #names do
+        if Matches(names[i]) then
             return true
         end
     end
@@ -371,10 +402,10 @@ local function BuildShops()
                 if rec.title and rec.title ~= "" then
                     y = y + AddRow(y, "   " .. rec.title, DIM, gps, nil, nil, 16)
                 end
-                local items = rec.items or {}
+                local items = ItemNames(rec)
                 local limit = math_min(8, #items)
                 for i = 1, limit do
-                    y = y + AddRow(y, "   " .. items[i].name, DIM, gps, nil, nil, 16)
+                    y = y + AddRow(y, "   " .. items[i], DIM, gps, nil, nil, 16)
                 end
                 if #items > limit then
                     y = y + AddRow(y, "   +" .. (#items - limit) .. " more", MUTE, gps, nil, nil, 16)
@@ -545,8 +576,6 @@ local function ToggleShowItem(item)
     elseif item.key == "showBosses" then
         db.showBosses = not (db.showBosses ~= false)
         db.showDungeons = db.showBosses
-    elseif item.key == "showOtherFaction" then
-        db.showOtherFaction = not db.showOtherFaction
     else
         if item.key == "showNPCs" then
             db.showNPCs = not (db.showNPCs == true)
@@ -575,8 +604,6 @@ function Guide.RefreshShowMenu()
             on = db.showQuests ~= false
         elseif item.key == "showBosses" then
             on = db.showBosses ~= false and db.showDungeons ~= false
-        elseif item.key == "showOtherFaction" then
-            on = db.showOtherFaction == true
         else
             if item.key == "showNPCs" then
                 on = db.showNPCs == true

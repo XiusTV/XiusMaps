@@ -65,6 +65,7 @@ local refs = {
 }
 local state = {
     instanceID = nil,
+    seenDungeon = nil,
     floorIndex = 1,
     bossIndex = nil,
     badgeByEncIdx = {},
@@ -842,6 +843,18 @@ local function AddFloorLink(links, seen, floor, u, v, dest)
     if not (floor and dest and u and v) or floor == dest then
         return
     end
+    -- Deduplicate same-floor/same-destination transitions within proximity
+    -- (e.g. round-trip stairs whose entry and exit points sit a few pixels apart).
+    for i = 1, #links do
+        local ex = links[i]
+        if ex.floor == floor and ex.to == dest then
+            local du = ex.u - u
+            local dv = ex.v - v
+            if (du * du + dv * dv) < (0.035 * 0.035) then
+                return
+            end
+        end
+    end
     local key = floor .. ":" .. dest .. ":" .. math.floor(u * 400 + 0.5) .. ":" .. math.floor(v * 400 + 0.5)
     if seen[key] then
         return
@@ -1200,7 +1213,7 @@ RenderMap = function(resetViewFlag)
                             else
                                 GameTooltip:AddLine("Primary Boss", 1.0, 0.82, 0.25)
                             end
-                            GameTooltip:AddLine("Click to select this boss", 0.85, 0.85, 0.85)
+                            GameTooltip:AddLine("Click: View Loot", 0.85, 0.85, 0.85)
                         end
                         GameTooltip:Show()
                     end)
@@ -1226,6 +1239,11 @@ RenderMap = function(resetViewFlag)
                                 SetPinVisual(p, p._selected)
                                 p.ring:SetAlpha(p._selected and 0.65 or 0)
                             end
+                        end
+                        if ns.DungeonHub and ns.DungeonHub.OnMapBoss then
+                            ns.DungeonHub.OnMapBoss(state.instanceID, self._encIdx)
+                        elseif Dungeon.OpenBossLoot then
+                            Dungeon.OpenBossLoot(self._encIdx)
                         end
                     end)
                     refs.pinPool[pIdx] = pin
@@ -1342,12 +1360,14 @@ local function EnsureEmbedded()
     local bg = f:CreateTexture(nil, "BACKGROUND")
     bg:SetAllPoints(f)
     bg:SetColorTexture(0.04, 0.035, 0.03, 0.98)
+    refs.bg = bg
 
     -- Built-in top bar (Blizzard bronze/gold styling)
     local topBar = CreateFrame("Frame", nil, f)
     topBar:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
     topBar:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, 0)
     topBar:SetHeight(TOP_BAR_H)
+    refs.topBar = topBar
     local tbBg = topBar:CreateTexture(nil, "BACKGROUND")
     tbBg:SetAllPoints(topBar)
     tbBg:SetColorTexture(0.14, 0.10, 0.06, 0.96)
@@ -1364,7 +1384,11 @@ local function EnsureEmbedded()
     backBtn:SetScript("OnClick", function()
         holdWorldMap = true
         f:Hide()
+        if ns.WorldMap and ns.WorldMap.ShowMapSuiteTab then
+            ns.WorldMap.ShowMapSuiteTab("map")
+        end
     end)
+    refs.backBtn = backBtn
 
     local dungeonsBtn = CreateDropdownButton(topBar, 144, 20)
     dungeonsBtn:SetPoint("LEFT", backBtn, "RIGHT", 4, 0)
@@ -1565,7 +1589,10 @@ local function EnsureEmbedded()
                 pcall(securecallfunction, toggle.Hide, toggle)
             end
         end
-        if _G.XiusCore_RefreshQuestCollapser then
+        local core = _G.XiusCore or _G.XiusUI
+        if core and type(core.RefreshQuestCollapser) == "function" then
+            pcall(core.RefreshQuestCollapser, core)
+        elseif _G.XiusCore_RefreshQuestCollapser then
             pcall(_G.XiusCore_RefreshQuestCollapser)
         end
     end)
@@ -1588,12 +1615,16 @@ local function EnsureEmbedded()
                 pcall(securecallfunction, toggle.Hide, toggle)
             end
         end
-        if _G.XiusCore_RefreshQuestCollapser then
+        local core = _G.XiusCore or _G.XiusUI
+        if core and type(core.RefreshQuestCollapser) == "function" then
+            pcall(core.RefreshQuestCollapser, core)
+        elseif _G.XiusCore_RefreshQuestCollapser then
             pcall(_G.XiusCore_RefreshQuestCollapser)
         end
     end)
     f:HookScript("OnSizeChanged", function()
         if f:IsShown() then
+            UpdatePanelLayout()
             ApplyCanvasTransform()
         end
     end)
@@ -1626,6 +1657,73 @@ local function EnsureEmbedded()
     return f
 end
 
+local DUNGEON_NAME_ALIAS = {
+    thestockade = 34,
+    stockade = 34,
+    stormwindstockade = 34,
+    stockades = 34,
+    hyjalsummit = 2981,
+    battleformounthyjal = 2981,
+    thebattleformounthyjal = 2981,
+    onyxia = 249,
+    onyxiaslair = 249,
+    moltencore = 409,
+    blackwinglair = 469,
+    zulgurub = 309,
+    ruinsofahnqiraj = 509,
+    templeofahnqiraj = 531,
+    ahnqiraj = 531,
+    naxxramas = 533,
+    barrowdeeps = 3052,
+    thebarrowdeeps = 3052,
+    barrowsdeep = 3052,
+    vordanarprison = 3052,
+    shadowexpanse = 3052,
+    theshadowexpanse = 3052,
+    scholomance = 289,
+    stratholme = 3291,
+    stratholmelive = 3291,
+    stratholmeundead = 3292,
+    deadmines = 36,
+    thedeadmines = 36,
+    diremaul = 4291,
+    diremauleast = 4291,
+    diremaulwest = 4292,
+    diremaulnorth = 4293,
+    scarletmonastery = 1891,
+    scarletmonasterygraveyard = 1891,
+    scarletmonasterylibrary = 1892,
+    scarletmonasteryarmory = 1893,
+    scarletmonasterycathedral = 1894,
+    blackrockspire = 2291,
+    lowerblackrockspire = 2291,
+    upperblackrockspire = 2292,
+    hallofthanes = 3065,
+    thehallofthanes = 3065,
+}
+
+local INSTANCE_ALIAS = {
+    [534] = 2981,
+    [2981] = 2981,
+    -- Forever area ids for The Barrow Deeps (instance id 3052) and The Hall of Thanes (3065).
+    [17180] = 3052,
+    [17181] = 3052,
+    [17189] = 3052,
+    [16919] = 3065,
+}
+
+local function KnownDungeonID(id)
+    id = Safe.Number(id)
+    if not id or id == 0 then
+        return nil
+    end
+    local mapped = INSTANCE_ALIAS[id] or id
+    if GetArtEntry(mapped) then
+        return mapped
+    end
+    return nil
+end
+
 local function PlayerInsideInstance()
     if type(IsInInstance) == "function" then
         local ok, inside, kind = pcall(IsInInstance)
@@ -1639,45 +1737,45 @@ local function PlayerInsideInstance()
         end
     end
     if GetInstanceInfo then
-        local ok, _, kind = pcall(GetInstanceInfo)
+        local ok, _, kind, _, _, _, _, _, instID = pcall(GetInstanceInfo)
         kind = ok and Safe.String(kind) or nil
         if kind == "party" or kind == "raid" or kind == "scenario" then
+            return true
+        end
+        if kind ~= "pvp" and kind ~= "arena" and KnownDungeonID(ok and instID or nil) then
             return true
         end
     end
     return false
 end
 
-local DUNGEON_NAME_ALIAS = {
-    thestockade = 34,
-    stockade = 34,
-    stormwindstockade = 34,
-    stockades = 34,
-    hyjalsummit = 2981,
-    battleformounthyjal = 2981,
-    thebattleformounthyjal = 2981,
-    onyxia = 249,
-    onyxiaslair = 249,
-    barrowdeeps = 3052,
-    thebarrowdeeps = 3052,
-    barrowsdeep = 3052,
-    scholomance = 289,
-    stratholme = 329,
-    deadmines = 36,
-    thedeadmines = 36,
-    diremaul = 429,
-    blackrockspire = 229,
-    lowerblackrockspire = 229,
-    upperblackrockspire = 229,
-}
-
-local INSTANCE_ALIAS = {
-    [534] = 2981,
-    [2981] = 2981,
-}
-
 local UIMAP_INSTANCE = {
+    [162] = 533,
     [225] = 34,
+    [232] = 409,
+    [233] = 309,
+    [235] = 4293,
+    [236] = 4292,
+    [237] = 4292,
+    [238] = 4292,
+    [239] = 4291,
+    [240] = 4291,
+    [247] = 509,
+    [248] = 249,
+    [250] = 2291,
+    [251] = 2291,
+    [252] = 2291,
+    [253] = 2291,
+    [254] = 2291,
+    [255] = 2291,
+    [287] = 469,
+    [302] = 1891,
+    [303] = 1892,
+    [304] = 1893,
+    [305] = 1894,
+    [317] = 3291,
+    [318] = 3292,
+    [319] = 531,
 }
 
 -- Outdoor Mount Hyjal and the raid can share this map. Only the raid opens Hyjal Summit.
@@ -1692,6 +1790,12 @@ local function DungeonIDByName(name)
     end
     local want = NormalizePlace(name)
     local alias = want and DUNGEON_NAME_ALIAS[want]
+    if not alias and want and want:sub(1, 3) == "the" and #want > 5 then
+        alias = DUNGEON_NAME_ALIAS[want:sub(4)]
+    end
+    if not alias and want then
+        alias = DUNGEON_NAME_ALIAS["the" .. want]
+    end
     if alias and GetArtEntry(alias) then
         return alias
     end
@@ -1868,6 +1972,10 @@ local function DungeonIDByPlayerMap()
     end
     local ok, mapID = pcall(C_Map.GetBestMapForUnit, "player")
     mapID = ok and Safe.Number(mapID) or nil
+    local known = KnownDungeonID(mapID)
+    if known then
+        return known
+    end
     local mapped = mapID and UIMAP_INSTANCE[mapID]
     if mapped and GetArtEntry(mapped) then
         return mapped
@@ -1879,7 +1987,10 @@ local function DungeonIDByPlayerMap()
     if mapID and C_Map.GetMapInfo then
         local infoOK, info = pcall(C_Map.GetMapInfo, mapID)
         local mapName = infoOK and type(info) == "table" and Safe.String(info.name) or nil
-        return DungeonIDByName(mapName)
+        local byName = DungeonIDByName(mapName)
+        if byName and (PlayerInsideInstance() or KnownDungeonID(mapID) or UIMAP_INSTANCE[mapID]) then
+            return byName
+        end
     end
     return nil
 end
@@ -1981,16 +2092,19 @@ local function DungeonIDFromHiddenInstance()
     -- Hyjal Summit is the 20-player raid. This still works after a reload
     -- inside the raid, when the last outdoor spot was never saved.
     if GetInstanceInfo then
-        local ok, _, kind, _, _, maxPlayers = pcall(GetInstanceInfo)
+        local ok, instName, kind, _, _, maxPlayers = pcall(GetInstanceInfo)
+        local normName = ok and NormalizePlace(instName) or nil
         kind = ok and Safe.String(kind) or nil
         maxPlayers = ok and Safe.Number(maxPlayers) or nil
-        if maxPlayers == 20 and kind == "raid" and GetArtEntry(2981) then
+        local hyjalLike = (not normName) or normName == "mounthyjal" or normName == "hyjalsummit" or normName == "thebattleformounthyjal" or normName == "battleformounthyjal"
+        local barrowLike = (not normName) or normName == "barrowdeeps" or normName == "thebarrowdeeps" or normName == "barrowsdeep" or normName == "vordanarprison" or normName == "shadowexpanse" or normName == "theshadowexpanse"
+        if maxPlayers == 20 and kind == "raid" and hyjalLike and GetArtEntry(2981) then
             return 2981
         end
-        if maxPlayers == 10 and kind == "raid" and GetArtEntry(3052) then
+        if maxPlayers == 10 and kind == "raid" and barrowLike and GetArtEntry(3052) then
             return 3052
         end
-        if maxPlayers == 20 and PlayerMapMissing() and GetArtEntry(2981) then
+        if maxPlayers == 20 and PlayerMapMissing() and hyjalLike and GetArtEntry(2981) then
             return 2981
         end
     end
@@ -2022,17 +2136,37 @@ local function DungeonIDFromHiddenInstance()
     return nil
 end
 
+local function DungeonIDByExactName(name)
+    local want = NormalizePlace and NormalizePlace(name)
+    if not want or want == "mounthyjal" then
+        return nil
+    end
+    local alias = DUNGEON_NAME_ALIAS[want]
+    if not alias and want:sub(1, 3) == "the" and #want > 5 then
+        alias = DUNGEON_NAME_ALIAS[want:sub(4)]
+    end
+    if not alias then
+        alias = DUNGEON_NAME_ALIAS["the" .. want]
+    end
+    if alias and GetArtEntry(alias) then
+        return alias
+    end
+    local data = ns.DungeonData
+    if type(data) ~= "table" then
+        return nil
+    end
+    for id, meta in pairs(data) do
+        if type(meta) == "table" and GetArtEntry(id) then
+            local have = NormalizePlace(meta.name)
+            if have and (have == want or have == ("the" .. want) or want == ("the" .. have)) then
+                return id
+            end
+        end
+    end
+    return nil
+end
+
 CurrentDungeonID = function()
-    local byZone = DungeonIDByZoneNames and DungeonIDByZoneNames()
-    if byZone then
-        RememberInstance(byZone)
-        return byZone
-    end
-    local hyjalNow = PlayerHyjalRaid and PlayerHyjalRaid()
-    if hyjalNow then
-        RememberInstance(hyjalNow)
-        return hyjalNow
-    end
     local wm = ns.WorldMap
     if wm and wm.PlayerBattlegroundMap and wm.PlayerBattlegroundMap() then
         return nil
@@ -2049,24 +2183,55 @@ CurrentDungeonID = function()
     if kind == "pvp" or kind == "arena" then
         return nil
     end
-    if id then
-        local mapped = INSTANCE_ALIAS[id] or id
-        if GetArtEntry(mapped) then
-            RememberInstance(mapped)
-            return mapped
-        end
+    -- Instance id is the reliable Forever key. The Hall of Thanes is 3065.
+    local byID = KnownDungeonID(id)
+    if byID then
+        RememberInstance(byID)
+        return byID
     end
-    local _, _, unitMap = PlayerWorldSample()
-    if unitMap then
-        local mapped = INSTANCE_ALIAS[unitMap] or unitMap
-        if mapped ~= unitMap or unitMap == 2981 or unitMap == 534 then
-            if GetArtEntry(mapped) then
-                return mapped
+    local byName = DungeonIDByExactName(name)
+    if byName then
+        RememberInstance(byName)
+        return byName
+    end
+    local zoneFns = { GetRealZoneText, GetZoneText, GetAreaText, GetMinimapZoneText, GetSubZoneText }
+    for i = 1, #zoneFns do
+        if type(zoneFns[i]) == "function" then
+            local ok, zone = pcall(zoneFns[i])
+            byName = ok and DungeonIDByExactName(zone) or nil
+            if byName then
+                RememberInstance(byName)
+                return byName
             end
         end
     end
+    local bannerNames = { "MinimapZoneText", "ZoneTextString", "SubZoneTextString" }
+    for i = 1, #bannerNames do
+        byName = DungeonIDByExactName(BannerPlace(bannerNames[i]))
+        if byName then
+            RememberInstance(byName)
+            return byName
+        end
+    end
+    local byZone = DungeonIDByZoneNames and DungeonIDByZoneNames()
+    if byZone then
+        RememberInstance(byZone)
+        return byZone
+    end
+    local hyjalNow = PlayerHyjalRaid and PlayerHyjalRaid()
+    if hyjalNow then
+        RememberInstance(hyjalNow)
+        return hyjalNow
+    end
+    local _, _, unitMap = PlayerWorldSample()
+    local byUnit = KnownDungeonID(unitMap)
+    if byUnit and (PlayerInsideInstance() or unitMap == 2981 or unitMap == 534 or INSTANCE_ALIAS[unitMap]) then
+        RememberInstance(byUnit)
+        return byUnit
+    end
     local byMap = DungeonIDByPlayerMap()
     if byMap then
+        RememberInstance(byMap)
         return byMap
     end
     local hidden = DungeonIDFromHiddenInstance()
@@ -2077,41 +2242,12 @@ CurrentDungeonID = function()
     if not PlayerInsideInstance() then
         return nil
     end
-    local byName = DungeonIDByName(name)
+    byName = DungeonIDByName(name)
     if byName then
         return byName
     end
     if NormalizePlace(name) == "mounthyjal" and GetArtEntry(2981) then
         return 2981
-    end
-    if type(GetRealZoneText) == "function" then
-        local ok, zone = pcall(GetRealZoneText)
-        byName = ok and DungeonIDByName(zone) or nil
-        if byName then
-            return byName
-        end
-        if ok and NormalizePlace(zone) == "mounthyjal" and GetArtEntry(2981) then
-            return 2981
-        end
-    end
-    if type(GetMinimapZoneText) == "function" then
-        local ok, zone = pcall(GetMinimapZoneText)
-        byName = ok and DungeonIDByName(zone) or nil
-        if byName then
-            return byName
-        end
-    end
-    if type(GetSubZoneText) == "function" then
-        local ok, zone = pcall(GetSubZoneText)
-        byName = ok and DungeonIDByName(zone) or nil
-        if byName then
-            return byName
-        end
-    end
-    hidden = DungeonIDFromHiddenInstance()
-    if hidden then
-        RememberInstance(hidden)
-        return hidden
     end
     return nil
 end
@@ -2166,29 +2302,43 @@ local function SaveHyjalProbe(id)
     }
 end
 
+function Dungeon.HoldWorldView()
+    holdWorldMap = true
+end
+
+local function IsDungeonViewShowing(id)
+    if ns.DungeonHub and ns.DungeonHub.IsOpen and ns.DungeonHub.IsOpen() and state.instanceID == id then
+        return true
+    end
+    return hostFrame and hostFrame:IsShown() and state.instanceID == id and true or false
+end
+
 local function AutoOpenPlayerDungeon()
     autoOpenQueued = false
     if holdWorldMap then
-        return
-    end
-    if InCombatLockdown and InCombatLockdown() then
+        state.lastAutoReason = "blocked:holdWorldMap"
         return
     end
     if not (WorldMapFrame and (WorldMapFrame:IsShown() or WorldMapFrame:IsVisible())) then
+        state.lastAutoReason = "blocked:mapNotShown"
         return
     end
     local db = ns.GetDB and ns.GetDB()
     if not (db and db.dungeon and db.dungeon.enabled ~= false) then
+        state.lastAutoReason = "blocked:disabled"
         return
     end
     local id = CurrentDungeonID()
     SaveHyjalProbe(id)
     if not id then
+        state.lastAutoReason = "noMatch"
         return
     end
-    if hostFrame and hostFrame:IsShown() and state.instanceID == id then
+    if IsDungeonViewShowing(id) then
+        state.lastAutoReason = "alreadyOpen:" .. tostring(id)
         return
     end
+    state.lastAutoReason = "opened:" .. tostring(id)
     Dungeon.Open(id)
 end
 
@@ -2198,14 +2348,14 @@ local function QueueAutoOpen()
     end
     autoOpenQueued = true
     if C_Timer and C_Timer.After then
-        C_Timer.After(0.2, AutoOpenPlayerDungeon)
-        C_Timer.After(0.7, function()
-            if WorldMapFrame and WorldMapFrame:IsShown() and not (hostFrame and hostFrame:IsShown()) then
+        C_Timer.After(0, AutoOpenPlayerDungeon)
+        C_Timer.After(0.2, function()
+            if not holdWorldMap and WorldMapFrame and WorldMapFrame:IsShown() then
                 AutoOpenPlayerDungeon()
             end
         end)
-        C_Timer.After(1.2, function()
-            if WorldMapFrame and WorldMapFrame:IsShown() and not (hostFrame and hostFrame:IsShown()) then
+        C_Timer.After(0.7, function()
+            if not holdWorldMap and WorldMapFrame and WorldMapFrame:IsShown() then
                 AutoOpenPlayerDungeon()
             end
         end)
@@ -2215,22 +2365,25 @@ local function QueueAutoOpen()
 end
 
 local UIMAP_FLOOR = {
-    [250] = { 229, 1 },
-    [251] = { 229, 2 },
-    [252] = { 229, 3 },
-    [253] = { 229, 4 },
-    [254] = { 229, 5 },
-    [255] = { 229, 6 },
-    [302] = { 189, 1 },
-    [303] = { 189, 2 },
-    [304] = { 189, 3 },
-    [305] = { 189, 4 },
-    [235] = { 429, 1 },
-    [236] = { 429, 2 },
-    [237] = { 429, 3 },
-    [238] = { 429, 4 },
-    [239] = { 429, 5 },
-    [240] = { 429, 6 },
+    [248] = { 249, 1 },
+    [250] = { 2291, 1 },
+    [251] = { 2291, 2 },
+    [252] = { 2291, 3 },
+    [253] = { 2291, 4 },
+    [254] = { 2291, 5 },
+    [255] = { 2291, 6 },
+    [302] = { 1891, 1 },
+    [303] = { 1892, 1 },
+    [304] = { 1893, 1 },
+    [305] = { 1894, 1 },
+    [317] = { 3291, 1 },
+    [318] = { 3292, 1 },
+    [235] = { 4293, 1 },
+    [236] = { 4292, 1 },
+    [237] = { 4292, 2 },
+    [238] = { 4292, 3 },
+    [239] = { 4291, 1 },
+    [240] = { 4291, 2 },
 }
 
 local FLOOR_ALIASES = {
@@ -2246,7 +2399,8 @@ NormalizePlace = function(name)
         return nil
     end
     name = string_lower(name)
-    name = name:gsub("[%s%'%’%-:]", "")
+    name = name:gsub("\226\128\153", "")
+    name = name:gsub("[%s%p]", "")
     return FLOOR_ALIASES[name] or name
 end
 
@@ -2546,18 +2700,19 @@ local function PlayerDungeonFloor(instanceID)
 
     -- Stadium sits above the lower floors. Height separates it even when the
     -- room name is missing, because upper and lower share instance 229.
-    if instanceID == 229 and z then
+    if instanceID == 2292 and z then
         if z >= 104.9 then
-            return 7
+            return 3
         end
-        if upper and z < 104.9 then
-            return 9
+        if z >= 88 then
+            return 2
         end
-        if lower or z < 104.9 then
-            local lowerFloor = FloorFromCuts(instanceID, z, 6)
-            if lowerFloor then
-                return lowerFloor
-            end
+        return 1
+    end
+    if instanceID == 2291 and z then
+        local lowerFloor = FloorFromCuts(instanceID, z, 6)
+        if lowerFloor then
+            return lowerFloor
         end
     end
 
@@ -2592,6 +2747,9 @@ function Dungeon.Open(instanceID, floor)
     end
     holdWorldMap = false
     if WorldMapFrame and not WorldMapFrame:IsShown() then
+        if InCombatLockdown and InCombatLockdown() then
+            return
+        end
         state.switching = true
         if _G.ToggleWorldMap then
             pcall(_G.ToggleWorldMap)
@@ -2604,11 +2762,6 @@ function Dungeon.Open(instanceID, floor)
     if not f then
         ns.Print("Open the World Map first to view Dungeon Maps.")
         return
-    end
-    local container = WorldMapFrame and WorldMapFrame.GetCanvasContainer and WorldMapFrame:GetCanvasContainer()
-    if container then
-        f:SetFrameStrata("HIGH")
-        f:SetFrameLevel((container:GetFrameLevel() or 1) + 80)
     end
     if not instanceID then
         instanceID = CurrentDungeonID()
@@ -2629,13 +2782,61 @@ function Dungeon.Open(instanceID, floor)
         state.floorIndex = 1
     end
     state.showSidebar = false
-    RenderInstanceList()
-    f:Show()
-    RenderMap(true)
+    -- Pre-select the target instance/category before mounting so DungeonHub never flashes Dungeons -> Deadmines.
+    if ns.DungeonHub and ns.DungeonHub.OpenInstance and state.instanceID then
+        ns.DungeonHub.OpenInstance(state.instanceID, state.floorIndex)
+    end
+    -- Dungeon maps live on the Xius Dungeons tab, not over the world canvas.
+    if ns.WorldMap and ns.WorldMap.ShowMapSuiteTab then
+        ns.WorldMap.ShowMapSuiteTab("loot")
+    end
+    if ns.DungeonHub and ns.DungeonHub.OpenInstance then
+        ns.DungeonHub.OpenInstance(state.instanceID, state.floorIndex)
+    end
 end
 
 function Dungeon.IsOpen()
     return hostFrame and hostFrame:IsShown() and true or false
+end
+
+function Dungeon.MouseOverChrome()
+    local frames = { hostFrame, refs.floorMenu, refs.topBar, refs.routesBtn, refs.floorDropBtn }
+    for i = 1, #frames do
+        local frame = frames[i]
+        if frame and frame.IsShown then
+            local okShown, shown = pcall(frame.IsShown, frame)
+            if okShown and shown and not Safe.IsSecret(shown) then
+                local over = false
+                if type(MouseIsOver) == "function" then
+                    local okOver, hit = pcall(MouseIsOver, frame)
+                    over = okOver and hit and not Safe.IsSecret(hit)
+                elseif frame.IsMouseOver then
+                    local okOver, hit = pcall(frame.IsMouseOver, frame)
+                    over = okOver and hit and not Safe.IsSecret(hit)
+                end
+                if over then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+function Dungeon.SuspendForTab()
+    if hostFrame and hostFrame:IsShown() then
+        hostFrame:Hide()
+        return true
+    end
+    return false
+end
+
+function Dungeon.ResumeFromTab()
+    -- Dungeon maps stay on the Xius Dungeons tab. Returning to Map leaves the world canvas clear.
+    if hostFrame then
+        hostFrame:Hide()
+    end
+    return false
 end
 
 function Dungeon.GetBossList()
@@ -2657,10 +2858,100 @@ function Dungeon.SelectBoss(index)
     end
 end
 
-function Dungeon.Toggle()
-    if hostFrame and hostFrame:IsShown() and WorldMapFrame and WorldMapFrame:IsShown() then
-        holdWorldMap = true
+function Dungeon.GetActiveInstanceID()
+    return state.instanceID
+end
+
+function Dungeon.OpenBossLoot(encIdx)
+    local instID = state.instanceID
+    if not instID then
+        return false
+    end
+    local idx = Safe.Number(encIdx) or state.bossIndex or 1
+    state.bossIndex = idx
+    if ns.WorldMap and ns.WorldMap.ShowMapSuiteTab then
+        ns.WorldMap.ShowMapSuiteTab("loot")
+    end
+    if ns.DungeonHub and ns.DungeonHub.OpenInstance then
+        ns.DungeonHub.OpenInstance(instID, state.floorIndex, idx)
+        if ns.DungeonHub.OnMapBoss then
+            ns.DungeonHub.OnMapBoss(instID, idx)
+        end
+        return true
+    end
+    return false
+end
+
+local lootSourceRegistered = false
+local function RegisterLootSource()
+    -- Encounter loot is merged by XiusMaps Dungeon\LootData.lua.
+    lootSourceRegistered = true
+end
+
+function Dungeon.AttachMap(parent, instanceID, floor)
+    if type(parent) ~= "table" then
+        return false
+    end
+    local f = EnsureEmbedded()
+    if not f then
+        return false
+    end
+    local alreadyShown = f:GetParent() == parent and f:IsShown()
+    local changed = instanceID and state.instanceID ~= instanceID
+    f:SetParent(parent)
+    f:ClearAllPoints()
+    f:SetAllPoints(parent)
+    f:SetFrameLevel((parent.GetFrameLevel and parent:GetFrameLevel() or 1) + 4)
+    if refs.bg then
+        refs.bg:ClearAllPoints()
+        refs.bg:SetAllPoints(f)
+        refs.bg:Show()
+    end
+    if changed then
+        state.instanceID = instanceID
+        state.floorIndex = floor or 1
+    elseif floor then
+        state.floorIndex = floor
+    end
+    state.showSidebar = false
+    if refs.backBtn then
+        refs.backBtn:Hide()
+    end
+    if refs.dungeonsBtn then
+        refs.dungeonsBtn:Hide()
+    end
+    if refs.floorDropBtn and refs.topBar then
+        refs.floorDropBtn:ClearAllPoints()
+        refs.floorDropBtn:SetPoint("LEFT", refs.topBar, "LEFT", 8, 0)
+    end
+    f:Show()
+    UpdatePanelLayout()
+    RenderMap(changed or not alreadyShown)
+    return true
+end
+
+function Dungeon.HideMap()
+    if hostFrame then
         hostFrame:Hide()
+    end
+end
+
+function Dungeon.SetFloor(floor)
+    floor = Safe.Number(floor)
+    if not floor then
+        return
+    end
+    state.floorIndex = floor
+    if hostFrame and hostFrame:IsShown() then
+        RenderMap(false)
+    end
+end
+
+function Dungeon.Toggle()
+    if ns.DungeonHub and ns.DungeonHub.IsMounted and ns.DungeonHub.IsMounted() then
+        if ns.WorldMap and ns.WorldMap.ShowMapSuiteTab then
+            ns.WorldMap.ShowMapSuiteTab("map")
+        end
         return
     end
     Dungeon.Open(nil)
@@ -2696,6 +2987,7 @@ mapWatch:SetScript("OnEvent", function(_, event, name)
         mapWatch.hooked = true
         ns.AfterWorldMapShow(function()
             holdWorldMap = false
+            state.seenDungeon = CurrentDungeonID and CurrentDungeonID() or nil
             AutoOpenPlayerDungeon()
             QueueAutoOpen()
         end)
@@ -2713,11 +3005,62 @@ mapWatch:SetScript("OnEvent", function(_, event, name)
         return
     end
     if event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED" or event == "ZONE_CHANGED_INDOORS" or event == "ZONE_CHANGED_NEW_AREA" or event == "PLAYER_REGEN_ENABLED" then
+        RegisterLootSource()
         RememberOutdoor()
+        if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
+            holdWorldMap = false
+        end
     end
     if event == "ZONE_CHANGED" or event == "ZONE_CHANGED_INDOORS" or event == "ZONE_CHANGED_NEW_AREA" or event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED" then
         if WorldMapFrame and WorldMapFrame:IsShown() then
-            QueueAutoOpen()
+            local id = CurrentDungeonID and CurrentDungeonID() or nil
+            if id and id ~= state.seenDungeon then
+                state.seenDungeon = id
+                holdWorldMap = false
+                QueueAutoOpen()
+            elseif not id then
+                state.seenDungeon = nil
+            elseif not holdWorldMap then
+                QueueAutoOpen()
+            end
         end
     end
 end)
+
+function Dungeon.PrintDebug()
+    local instName, instType, diffID, instID = "nil", "nil", "nil", "nil"
+    if GetInstanceInfo then
+        local ok, n, t, d, _, _, _, _, id = pcall(GetInstanceInfo)
+        if ok then
+            instName = tostring(Safe.String(n) or "nil")
+            instType = tostring(Safe.String(t) or "nil")
+            diffID = tostring(Safe.Number(d) or "nil")
+            instID = tostring(Safe.Number(id) or "nil")
+        end
+    end
+    local realZone = ProbeValue(GetRealZoneText)
+    local bestMap = "nil"
+    if C_Map and C_Map.GetBestMapForUnit then
+        local okM, mid = pcall(C_Map.GetBestMapForUnit, "player")
+        bestMap = okM and tostring(Safe.Number(mid) or "nil") or "error"
+    end
+    local resolved = CurrentDungeonID and CurrentDungeonID() or nil
+    local resText = "NO MATCH (GetArtEntry/alias/zone lookup returned nil)"
+    if resolved then
+        local meta = ns.DungeonData and ns.DungeonData[resolved]
+        local hasArt = GetArtEntry(resolved) and true or false
+        resText = string.format("MATCH id=%s name=%s hasArt=%s", tostring(resolved), tostring(meta and meta.name or "?"), tostring(hasArt))
+    end
+    local inCombat = (InCombatLockdown and InCombatLockdown()) and true or false
+    ns.Print(string.format(
+        "xmdebug | GetInstanceInfo: name=%s type=%s diff=%s id=%s | RealZone=%s | BestMap=%s | Resolved=%s | holdWorldMap=%s combat=%s queued=%s lastReason=%s",
+        instName, instType, diffID, instID, realZone, bestMap, resText,
+        tostring(holdWorldMap), tostring(inCombat), tostring(autoOpenQueued), tostring(state.lastAutoReason or "none")
+    ))
+end
+
+_G.SLASH_XIUSMAPSDEBUG1 = "/xmdebug"
+_G.SLASH_XIUSMAPSDEBUG2 = "/xmapdebug"
+_G.SlashCmdList["XIUSMAPSDEBUG"] = function()
+    Dungeon.PrintDebug()
+end

@@ -37,6 +37,26 @@ local ZONE_OUT, ZONE_IN = 0.88, 0.94
 local SAME = 1e-3
 
 local map, container, grip, wheelCatcher
+
+local function MapIsShown()
+    return map and map.IsShown and map:IsShown()
+end
+
+local function SecureMapCall(method, ...)
+    local frame = map
+    if not frame then
+        return
+    end
+    local fn = frame[method]
+    if type(fn) ~= "function" then
+        return
+    end
+    if securecallfunction then
+        pcall(securecallfunction, fn, frame, ...)
+    else
+        pcall(fn, frame, ...)
+    end
+end
 local taken, savedWheelMode, shownHost
 local anim = { active = false, u = 0.5, v = 0.5, sx = 0, sy = 0, target = 1, down = false }
 local scaleSnap, scrollXSnap, scrollYSnap, stillFor = nil, nil, nil, 0
@@ -400,7 +420,7 @@ local function PanPainted(scale, nx, ny)
         container:SetNormalizedVerticalScroll(ny)
     end
     if map and map.OnCanvasScaleChanged then
-        map:OnCanvasScaleChanged()
+        SecureMapCall("OnCanvasScaleChanged")
     end
     if container.MarkAreaTriggersDirty then
         container:MarkAreaTriggersDirty()
@@ -907,7 +927,7 @@ local function Attach()
     end
     if container.CalculateScrollExtents then
         hooksecurefunc(container, "CalculateScrollExtents", function(self)
-            if InCombatLockdown and InCombatLockdown() then
+            if (InCombatLockdown and InCombatLockdown()) or not MapIsShown() then
                 return
             end
             local host = Safe.Number(map and map:GetMapID())
@@ -1130,6 +1150,7 @@ local function Attach()
         focusToken = focusToken + 1
         StopZoom()
         dragWatch:Hide()
+        watcher:Hide()
         if grip then
             grip:SetScript("OnUpdate", nil)
         end
@@ -1324,8 +1345,8 @@ local function Attach()
             if eff > 0 then
                 local newLeft = d.screenLeft / eff
                 local newTop = d.screenTop / eff
-                map:ClearAllPoints()
-                map:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", newLeft, newTop)
+                SecureMapCall("ClearAllPoints")
+                SecureMapCall("SetPoint", "TOPLEFT", UIParent, "BOTTOMLEFT", newLeft, newTop)
                 db.world.pos = { "TOPLEFT", "BOTTOMLEFT", newLeft, newTop }
             end
         end
@@ -1436,6 +1457,9 @@ local function Attach()
     end
     WM.ApplyPendingScale = function()
         if resizeState.waiting and not (InCombatLockdown and InCombatLockdown()) then
+            if not MapIsShown() then
+                return
+            end
             resizeState.waiting = false
             ApplyKeptScale()
             UpdateGripVisibility()
@@ -1445,6 +1469,13 @@ local function Attach()
         end
     end
     hooksecurefunc(map, "SetSize", function(_, width)
+        -- Combat entry resizes UI panels even while the world map is closed.
+        -- Touching the map here taints the next pin acquire, and Blizzard
+        -- then blocks Button:SetPassThroughButtons.
+        if (InCombatLockdown and InCombatLockdown()) or not MapIsShown() then
+            resizeState.waiting = true
+            return
+        end
         if not resizeState.ours then
             local lw = math_max(0, (Safe.Number(width, 0) or 0) - (Safe.Number(map.minimizedWidth, 702) or 702))
             ApplyKeptSize(lw)
@@ -1452,6 +1483,10 @@ local function Attach()
         UpdateGripVisibility()
     end)
     hooksecurefunc(map, "SetWidth", function(_, width)
+        if (InCombatLockdown and InCombatLockdown()) or not MapIsShown() then
+            resizeState.waiting = true
+            return
+        end
         if not resizeState.ours then
             local lw = math_max(0, (Safe.Number(width, 0) or 0) - (Safe.Number(map.minimizedWidth, 702) or 702))
             ApplyKeptSize(lw)
@@ -1657,7 +1692,7 @@ local function Attach()
         if type(pos) ~= "table" or not pos[3] or not pos[4] then
             return
         end
-        if InCombatLockdown and InCombatLockdown() then
+        if (InCombatLockdown and InCombatLockdown()) or not MapIsShown() then
             resizeState.waiting = true
             return
         end
@@ -1667,16 +1702,16 @@ local function Attach()
             return
         end
         restoringPos = true
-        map:SetMovable(true)
-        map:SetClampedToScreen(true)
+        SecureMapCall("SetMovable", true)
+        SecureMapCall("SetClampedToScreen", true)
         if map.SetUserPlaced then
-            pcall(map.SetUserPlaced, map, true)
+            SecureMapCall("SetUserPlaced", true)
         end
-        map:ClearAllPoints()
+        SecureMapCall("ClearAllPoints")
         if pos[1] == "TOPLEFT" and (pos[2] == "BOTTOMLEFT" or pos[2] == nil) then
-            map:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, y)
+            SecureMapCall("SetPoint", "TOPLEFT", UIParent, "BOTTOMLEFT", x, y)
         else
-            map:SetPoint(pos[1] or "TOPLEFT", UIParent, pos[2] or pos[1] or "TOPLEFT", x, y)
+            SecureMapCall("SetPoint", pos[1] or "TOPLEFT", UIParent, pos[2] or pos[1] or "TOPLEFT", x, y)
         end
         restoringPos = false
     end
@@ -1696,8 +1731,8 @@ local function Attach()
             return
         end
         restoringPos = true
-        map:ClearAllPoints()
-        map:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+        SecureMapCall("ClearAllPoints")
+        SecureMapCall("SetPoint", "CENTER", UIParent, "CENTER", 0, 0)
         restoringPos = false
         if WM.RefreshPaintedSea then
             WM.RefreshPaintedSea()
@@ -1800,7 +1835,7 @@ local function Attach()
         end
         moveState = nil
         if map and map.StopMovingOrSizing then
-            pcall(map.StopMovingOrSizing, map)
+            SecureMapCall("StopMovingOrSizing")
         end
         if InCombatLockdown and InCombatLockdown() then
             return
@@ -1836,8 +1871,8 @@ local function Attach()
             return
         end
         if not (InCombatLockdown and InCombatLockdown()) and not MapMaximized() then
-            map:SetMovable(true)
-            map:SetClampedToScreen(true)
+            SecureMapCall("SetMovable", true)
+            SecureMapCall("SetClampedToScreen", true)
         end
         if not moveDrag then
             local parent = map.BorderFrame or map
@@ -1861,14 +1896,14 @@ local function Attach()
                 if InCombatLockdown and InCombatLockdown() then
                     return
                 end
-                map:SetMovable(true)
-                map:SetClampedToScreen(true)
+                SecureMapCall("SetMovable", true)
+                SecureMapCall("SetClampedToScreen", true)
                 if map.SetUserPlaced then
-                    pcall(map.SetUserPlaced, map, true)
+                    SecureMapCall("SetUserPlaced", true)
                 end
                 moveState = true
                 if map.StartMoving then
-                    pcall(map.StartMoving, map)
+                    SecureMapCall("StartMoving")
                 end
             end)
             moveDrag:SetScript("OnMouseUp", function(_, button)
@@ -1909,14 +1944,25 @@ local function Attach()
                     if frame and frame ~= map then
                         return
                     end
+                    -- Entering combat calls UpdateUIPanelPositions with no frame.
+                    -- Moving a closed or combat-locked map taints the next pin refresh.
+                    if (InCombatLockdown and InCombatLockdown()) or not MapIsShown() then
+                        resizeState.waiting = true
+                        return
+                    end
                     RestoreWorldPos()
                 end)
             end
             if type(RestoreUIPanelArea) == "function" then
                 hooksecurefunc("RestoreUIPanelArea", function(frame)
-                    if frame == map then
-                        RestoreWorldPos()
+                    if frame ~= map then
+                        return
                     end
+                    if (InCombatLockdown and InCombatLockdown()) or not MapIsShown() then
+                        resizeState.waiting = true
+                        return
+                    end
+                    RestoreWorldPos()
                 end)
             end
         end
@@ -1928,6 +1974,7 @@ local function Attach()
     end)
 
     ns.AfterWorldMapShow(function()
+        watcher:Show()
         UpdateGripVisibility()
         EnableWorldMove()
         if InCombatLockdown and InCombatLockdown() then
@@ -1987,8 +2034,8 @@ local function Attach()
         end
         ApplyKeptScale()
         ApplyKeptSize(LogWidth())
-        map:ClearAllPoints()
-        map:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+        SecureMapCall("ClearAllPoints")
+        SecureMapCall("SetPoint", "CENTER", UIParent, "CENTER", 0, 0)
         LayoutAfterResize(nil, 0.5, 0.5)
     end
 

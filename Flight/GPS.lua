@@ -14,6 +14,7 @@ local ipairs = ipairs
 local type = type
 local math_floor = math.floor
 local math_sqrt = math.sqrt
+local math_abs = math.abs
 local math_pi = math.pi
 local math_atan2 = math.atan2 or math.atan
 local string_format = string.format
@@ -76,6 +77,14 @@ local scratch = {
     prevStep = {},
     open = {},
     chain = {},
+    maps = {},
+    live = {},
+    taxiPool = {},
+    edgePool = {},
+    player = {},
+    from = {},
+    guide = {},
+    vec = nil,
 }
 
 local state = {
@@ -106,11 +115,26 @@ local function DB()
     return ns.flightDB or (ns.InitDB() and ns.flightDB)
 end
 
+local function ScratchVec(x, y)
+    if not CreateVector2D then
+        return nil
+    end
+    if not scratch.vec then
+        scratch.vec = CreateVector2D(0, 0)
+    end
+    scratch.vec:SetXY(x or 0, y or 0)
+    return scratch.vec
+end
+
 local function WorldOf(mapID, x, y)
     if not (mapID and x and y and C_Map and C_Map.GetWorldPosFromMapPos and CreateVector2D) then
         return nil
     end
-    local ok, continent, pos = pcall(C_Map.GetWorldPosFromMapPos, mapID, CreateVector2D(x, y))
+    local vec = ScratchVec(x, y)
+    if not vec then
+        return nil
+    end
+    local ok, continent, pos = pcall(C_Map.GetWorldPosFromMapPos, mapID, vec)
     continent = ok and Safe.Number(continent) or nil
     if not (continent and pos and not Safe.IsSecret(pos)) then
         return nil
@@ -139,7 +163,11 @@ local function ContinentIndex(value, mapID)
     end
     mapID = Safe.Number(mapID) or PlayerMapID()
     if mapID and C_Map and C_Map.GetWorldPosFromMapPos and CreateVector2D then
-        local ok, continent = pcall(C_Map.GetWorldPosFromMapPos, mapID, CreateVector2D(0.5, 0.5))
+        local vec = ScratchVec(0.5, 0.5)
+        if not vec then
+            return nil
+        end
+        local ok, continent = pcall(C_Map.GetWorldPosFromMapPos, mapID, vec)
         continent = ok and Safe.Number(continent) or nil
         if continent == 0 or continent == 1 then
             return continent
@@ -475,8 +503,201 @@ local function EnsureArrow()
     return f
 end
 
+local function ReadLockdown(fn)
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local ok, locked = pcall(fn)
+    if not ok or (Safe and Safe.IsSecret and Safe.IsSecret(locked)) then
+        return true
+    end
+    return locked and true or false
+end
+
+local function MapsInLockdown()
+    local restricted = _G.C_RestrictedActions
+    if restricted and type(restricted.InCombatLockdown) == "function" then
+        local locked = ReadLockdown(restricted.InCombatLockdown)
+        if locked ~= nil then
+            return locked
+        end
+    end
+    if type(InCombatLockdown) == "function" then
+        return ReadLockdown(InCombatLockdown) and true or false
+    end
+    return false
+end
+
+local function EnsureFallbackTravel(card)
+    if card.travelBtn or MapsInLockdown() then
+        return card.travelBtn
+    end
+    local btn = CreateFrame("Button", "XiusMapsGPSTravelAction", card, "SecureActionButtonTemplate")
+    btn:SetSize(30, 30)
+    btn:SetPoint("RIGHT", card, "RIGHT", -8, 0)
+    btn:SetFrameLevel((card:GetFrameLevel() or 1) + 8)
+    btn:RegisterForClicks("LeftButtonUp")
+    local icon = btn:CreateTexture(nil, "ARTWORK")
+    icon:SetPoint("TOPLEFT", btn, "TOPLEFT", 2, -2)
+    icon:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -2, 2)
+    icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    btn.icon = icon
+    local border = btn:CreateTexture(nil, "OVERLAY")
+    border:SetTexture("Interface\\Buttons\\UI-Quickslot2")
+    border:SetSize(54, 54)
+    border:SetPoint("CENTER", btn, "CENTER", 0, -1)
+    local cd = CreateFrame("Cooldown", nil, btn, "CooldownFrameTemplate")
+    cd:SetAllPoints(icon)
+    btn.cooldown = cd
+    btn:SetScript("OnEnter", function(self)
+        if not GameTooltip then
+            return
+        end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(self.travelName or "Travel", 1, 0.82, 0.2)
+        if self.travelDest and self.travelDest ~= "" then
+            GameTooltip:AddLine(self.travelDest, 0.92, 0.90, 0.85, true)
+        end
+        GameTooltip:AddLine("Left-click to use", 0.65, 0.88, 1)
+        GameTooltip:Show()
+    end)
+    btn:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+    btn:Hide()
+    card.travelBtn = btn
+    return btn
+end
+
+local function ApplyFallbackTravel(card, guide, heading, detail)
+    if not card then
+        return
+    end
+    local kind, id
+    if guide and (guide.kind == "teleport" or guide.kind == "hearth") then
+        if guide.itemID then
+            kind, id = "item", guide.itemID
+        elseif guide.spellID then
+            kind, id = "spell", guide.spellID
+        end
+    end
+    local pending = state._fallbackTravel
+    if not pending then
+        pending = {}
+        state._fallbackTravel = pending
+    end
+    pending.kind = kind
+    pending.id = id
+    pending.name = heading
+    pending.dest = detail
+    pending.card = card
+    if MapsInLockdown() then
+        return
+    end
+    local btn = EnsureFallbackTravel(card)
+    if not btn then
+        return
+    end
+    if not kind or not id then
+        if btn:IsShown() then
+            btn:Hide()
+        end
+        if card._travelWide then
+            card:SetWidth((card:GetWidth() or 238) - 38)
+            card._travelWide = nil
+        end
+        pending.appliedKind = nil
+        pending.appliedID = nil
+        return
+    end
+    if pending.appliedKind ~= kind or pending.appliedID ~= id then
+        btn:SetAttribute("type", kind)
+        if kind == "spell" then
+            btn:SetAttribute("spell", id)
+            btn:SetAttribute("item", nil)
+            local tex = 134400
+            if C_Spell and C_Spell.GetSpellTexture then
+                local ok, icon = pcall(C_Spell.GetSpellTexture, id)
+                if ok and icon and not Safe.IsSecret(icon) then
+                    tex = icon
+                end
+            end
+            btn.icon:SetTexture(tex)
+        else
+            btn:SetAttribute("item", id)
+            btn:SetAttribute("spell", nil)
+            local tex = 134414
+            if C_Item and C_Item.GetItemIconByID then
+                local ok, icon = pcall(C_Item.GetItemIconByID, id)
+                if ok and icon and not Safe.IsSecret(icon) then
+                    tex = icon
+                end
+            end
+            btn.icon:SetTexture(tex)
+        end
+        pending.appliedKind = kind
+        pending.appliedID = id
+        pending.cdStart = nil
+        pending.cdDur = nil
+    end
+    btn.travelName = heading
+    btn.travelDest = detail
+    local usable = true
+    if kind == "spell" then
+        usable = IsSpellKnownSafe(id)
+    elseif C_Item and C_Item.GetItemCount then
+        local ok, count = pcall(C_Item.GetItemCount, id)
+        usable = ok and (Safe.Number(count, 0) or 0) > 0
+    end
+    local start, duration = 0, 0
+    if kind == "spell" and C_Spell and C_Spell.GetSpellCooldown then
+        local ok, info = pcall(C_Spell.GetSpellCooldown, id)
+        if ok and type(info) == "table" and not Safe.IsSecret(info) then
+            start = Safe.Number(info.startTime, 0) or 0
+            duration = Safe.Number(info.duration, 0) or 0
+        end
+    elseif kind == "item" and C_Item and C_Item.GetItemCooldown then
+        local ok, a, b = pcall(C_Item.GetItemCooldown, id)
+        if ok then
+            start = Safe.Number(a, 0) or 0
+            duration = Safe.Number(b, 0) or 0
+        end
+    end
+    if duration > 1.5 and start > 0 then
+        usable = false
+    end
+    if pending.usable ~= usable then
+        pending.usable = usable
+        if btn.icon.SetDesaturated then
+            btn.icon:SetDesaturated(not usable)
+        end
+        btn.icon:SetVertexColor(usable and 1 or 0.45, usable and 1 or 0.45, usable and 1 or 0.45, 1)
+        btn:SetAlpha(usable and 1 or 0.72)
+    end
+    if pending.cdStart ~= start or pending.cdDur ~= duration then
+        pending.cdStart = start
+        pending.cdDur = duration
+        if type(CooldownFrame_Set) == "function" and btn.cooldown then
+            pcall(CooldownFrame_Set, btn.cooldown, start, duration, 1)
+        end
+    end
+    if not card._travelWide then
+        card:SetWidth((card:GetWidth() or 238) + 38)
+        card._travelWide = true
+        if card.title then
+            card.title:SetPoint("TOPRIGHT", card, "TOPRIGHT", -44, -9)
+        end
+    end
+    if not btn:IsShown() then
+        btn:Show()
+    end
+end
+
 local function HideGuidance()
     if state.arrow then
+        ApplyFallbackTravel(state.arrow, nil)
         state.arrow:Hide()
     end
     if state.popup then
@@ -608,7 +829,7 @@ local function MapPosOf(continent, wx, wy, preferMap)
     if not (continent and wx and wy and C_Map and C_Map.GetMapPosFromWorldPos and CreateVector2D) then
         return nil
     end
-    local maps = {}
+    local maps = wipe(scratch.maps)
     if preferMap then
         maps[#maps + 1] = preferMap
     end
@@ -618,8 +839,12 @@ local function MapPosOf(continent, wx, wy, preferMap)
         maps[#maps + 1] = 1414
     end
     maps[#maps + 1] = 947
+    local vec = ScratchVec(wx, wy)
+    if not vec then
+        return nil
+    end
     for i = 1, #maps do
-        local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, continent, CreateVector2D(wx, wy), maps[i])
+        local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, continent, vec, maps[i])
         if ok and pos and not Safe.IsSecret(pos) then
             local x, y = Safe.XY(pos)
             if x and y and x >= -0.05 and x <= 1.05 and y >= -0.05 and y <= 1.05 then
@@ -645,7 +870,11 @@ local function MapContains(continent, wx, wy, uiMapID)
     if not (continent and wx and wy and uiMapID and C_Map and C_Map.GetMapPosFromWorldPos and CreateVector2D) then
         return false
     end
-    local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, continent, CreateVector2D(wx, wy), uiMapID)
+    local vec = ScratchVec(wx, wy)
+    if not vec then
+        return false
+    end
+    local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, continent, vec, uiMapID)
     if not ok or not pos or Safe.IsSecret(pos) then
         return false
     end
@@ -706,16 +935,20 @@ local function CollectTaxiMap(mapID, faction, into)
             if mx and my and name and name ~= "" and (not (FP and FP.IsValidNode) or FP.IsValidNode(name, mapID, faction)) then
                 local continent, wx, wy = WorldOf(mapID, mx, my)
                 if continent and wx and wy then
-                    into[#into + 1] = {
-                        name = name,
-                        continent = continent,
-                        wx = wx,
-                        wy = wy,
-                        mapID = mapID,
-                        x = mx,
-                        y = my,
-                        discovered = not Safe.Flag(node.isUndiscovered),
-                    }
+                    local rec = scratch.taxiPool[#into + 1]
+                    if not rec then
+                        rec = {}
+                        scratch.taxiPool[#into + 1] = rec
+                    end
+                    rec.name = name
+                    rec.continent = continent
+                    rec.wx = wx
+                    rec.wy = wy
+                    rec.mapID = mapID
+                    rec.x = mx
+                    rec.y = my
+                    rec.discovered = not Safe.Flag(node.isUndiscovered)
+                    into[#into + 1] = rec
                 end
             end
         end
@@ -723,7 +956,7 @@ local function CollectTaxiMap(mapID, faction, into)
 end
 
 local function LiveTaxi(faction)
-    local list = {}
+    local list = wipe(scratch.live)
     CollectTaxiMap(1415, faction, list)
     CollectTaxiMap(1414, faction, list)
     local here = PlayerMapID()
@@ -860,12 +1093,33 @@ local function HubPoint(hub)
     return nil
 end
 
-local function AddEdge(graph, a, b, cost, step)
+local function ResetGraph(graph)
+    for _, bucket in pairs(graph) do
+        if type(bucket) == "table" then
+            bucket.n = 0
+        end
+    end
+end
+
+local function AddEdge(graph, a, b, cost, step, isTeleport)
     if not (a and b and cost and cost >= 0) then
         return
     end
-    graph[a] = graph[a] or {}
-    graph[a][#graph[a] + 1] = { to = b, cost = cost, step = step }
+    local bucket = graph[a]
+    if not bucket then
+        bucket = { n = 0 }
+        graph[a] = bucket
+    end
+    local slot = (bucket.n or 0) + 1
+    bucket.n = slot
+    local edge = bucket[slot]
+    if type(edge) ~= "table" then
+        edge = {}
+        bucket[slot] = edge
+    end
+    if type(edge) == "table" then
+        edge.to, edge.cost, edge.step, edge.isTeleport = b, cost, step, isTeleport and true or nil
+    end
 end
 
 local function CopyStep(kind, text, target, origin)
@@ -1010,7 +1264,7 @@ local function RunDijkstra(graph, allowTeleports)
         end
         local edges = graph[pick]
         if edges then
-            for i = 1, #edges do
+            for i = 1, (edges.n or #edges) do
                 local edge = edges[i]
                 if allowTeleports or not edge.isTeleport then
                     local nextCost = pickCost + edge.cost
@@ -1073,12 +1327,14 @@ local function BuildRoute(dest, simOpts)
     local hubs = wipe(scratch.hubs)
     local regionCache = wipe(scratch.regionCache)
     local roadNodes = wipe(scratch.roadNodes)
-    local graph = wipe(scratch.graph)
+    local graph = scratch.graph
+    ResetGraph(graph)
     local ids = wipe(scratch.ids)
     local flightIds = wipe(scratch.flightIds)
     local FP = ns.FlightPaths
     local FT = ns.FlightTimes
-    local player = { continent = inst, wx = px, wy = py }
+    local player = scratch.player
+    player.continent, player.wx, player.wy = inst, px, py
 
     if FP and type(FP.nodes) == "table" then
         for id, rec in pairs(FP.nodes) do
@@ -1477,8 +1733,25 @@ local function BuildRoute(dest, simOpts)
         local step = CopyStep("teleport", label, tNode, start)
         step.detail = DisplayName(tNode and tNode.name)
         step.cost = castCost
-        graph.player = graph.player or {}
-        graph.player[#graph.player + 1] = { to = teleId, cost = castCost, step = step, isTeleport = true }
+        step.teleId = teleId
+        if teleId == "tele:hearth" then
+            step.kind = "hearth"
+            step.itemID = 6948
+        elseif teleId == "tele:astral" then
+            step.spellID = 556
+        elseif teleId == "tele:moonglade" then
+            step.spellID = 18960
+        else
+            local mageID = teleId and string.match(teleId, "^tele:mage:(%d+)$")
+            if mageID then
+                step.spellID = tonumber(mageID)
+            end
+            local portalID = teleId and string.match(teleId, "^tele:portal:(%d+)$")
+            if portalID then
+                step.spellID = tonumber(portalID)
+            end
+        end
+        AddEdge(graph, "player", teleId, castCost, step, true)
         for id in pairs(nodes) do
             if id ~= "player" and id ~= teleId then
                 Walk(teleId, id)
@@ -1585,7 +1858,11 @@ local function CanvasPoint(mapID, continent, wx, wy, cw, ch)
     if not (mapID and continent and wx and wy and cw and ch and C_Map and C_Map.GetMapPosFromWorldPos and CreateVector2D) then
         return nil, nil
     end
-    local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, continent, CreateVector2D(wx, wy), mapID)
+    local vec = ScratchVec(wx, wy)
+    if not vec then
+        return nil, nil
+    end
+    local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, continent, vec, mapID)
     if not ok or not pos or Safe.IsSecret(pos) then
         return nil, nil
     end
@@ -1924,7 +2201,8 @@ local function GuideFromStep(step, player)
     end
     local ride = step.kind == "fly" or step.kind == "ship" or step.kind == "zeppelin" or step.kind == "tram"
     if ride and step.fromWx and player then
-        local from = { continent = step.fromContinent, wx = step.fromWx, wy = step.fromWy }
+        local from = scratch.from
+        from.continent, from.wx, from.wy = step.fromContinent, step.fromWx, step.fromWy
         local yards = Dist(player, from)
         if not yards or yards > ARRIVE_STEP then
             local text
@@ -1937,35 +2215,53 @@ local function GuideFromStep(step, player)
             else
                 text = "Dock: " .. DisplayName(step.fromName)
             end
-            return {
-                kind = "walk",
-                text = text,
-                detail = DisplayName(step.fromName),
-                continent = step.fromContinent,
-                wx = step.fromWx,
-                wy = step.fromWy,
-                mapID = step.fromMapID,
-                x = step.fromX,
-                y = step.fromY,
-                name = step.fromName,
-            }
+            local guide = scratch.guide
+            guide.spellID = nil
+            guide.itemID = nil
+            guide.teleId = nil
+            guide.kind = "walk"
+            guide.text = text
+            guide.detail = DisplayName(step.fromName)
+            guide.continent = step.fromContinent
+            guide.wx = step.fromWx
+            guide.wy = step.fromWy
+            guide.mapID = step.fromMapID
+            guide.x = step.fromX
+            guide.y = step.fromY
+            guide.name = step.fromName
+            return guide
         end
         if step.kind == "fly" then
-            return {
-                kind = "fly",
-                text = "Flight Master",
-                detail = "Fly to " .. DisplayName(step.name),
-                continent = step.fromContinent,
-                wx = step.fromWx,
-                wy = step.fromWy,
-                mapID = step.fromMapID,
-                x = step.fromX,
-                y = step.fromY,
-                name = step.fromName,
-            }
+            local guide = scratch.guide
+            guide.spellID = nil
+            guide.itemID = nil
+            guide.teleId = nil
+            guide.kind = "fly"
+            guide.text = "Flight Master"
+            guide.detail = "Fly to " .. DisplayName(step.name)
+            guide.continent = step.fromContinent
+            guide.wx = step.fromWx
+            guide.wy = step.fromWy
+            guide.mapID = step.fromMapID
+            guide.x = step.fromX
+            guide.y = step.fromY
+            guide.name = step.fromName
+            return guide
         end
     end
-    local guide = CopyStep(step.kind, step.text, step, nil)
+    local guide = scratch.guide
+    guide.spellID = step.spellID
+    guide.itemID = step.itemID
+    guide.teleId = step.teleId
+    guide.kind = step.kind
+    guide.text = step.text
+    guide.continent = step.continent
+    guide.wx = step.wx
+    guide.wy = step.wy
+    guide.mapID = step.mapID
+    guide.x = step.x
+    guide.y = step.y
+    guide.name = step.name
     guide.detail = step.detail or step.text
     if step.kind == "hearth" or step.kind == "teleport" then
         guide.text = step.text or "Use Hearthstone"
@@ -2015,7 +2311,8 @@ local function RefreshRoutePlan()
         local steps = BuildRoute(wp)
         state.steps = steps
     end
-    local player = { continent = inst, wx = px, wy = py }
+    local player = scratch.player
+    player.continent, player.wx, player.wy = inst, px, py
     state.guide = nil
     state.guideIndex = 1
     if state.steps then
@@ -2052,18 +2349,18 @@ local function RefreshRoutePlan()
         end
     end
     if not state.guide then
-        state.guide = {
-            kind = "walk",
-            text = "Walk to " .. DisplayName(wp.title or "the pin"),
-            detail = wp.title or "Map pin",
-            continent = wp.continent,
-            wx = wp.wx,
-            wy = wp.wy,
-            mapID = wp.mapID,
-            x = wp.x,
-            y = wp.y,
-            name = wp.title,
-        }
+        local guide = scratch.guide
+        guide.kind = "walk"
+        guide.text = "Walk to " .. DisplayName(wp.title or "the pin")
+        guide.detail = wp.title or "Map pin"
+        guide.continent = wp.continent
+        guide.wx = wp.wx
+        guide.wy = wp.wy
+        guide.mapID = wp.mapID
+        guide.x = wp.x
+        guide.y = wp.y
+        guide.name = wp.title
+        state.guide = guide
         state.guideIndex = state.steps and (#state.steps + 1) or 1
     end
     -- Compute live total ETA across remaining steps
@@ -2178,10 +2475,24 @@ function GPS.Update()
         HideWorldPin()
         return
     end
+    local instNow, pxNow, pyNow = PlayerWorld()
+    local facingNow = PlayerFacing()
+    if (not state.routeDirty) and state.steps and pxNow and state._idlePx
+        and instNow == state._idleInst
+        and math_abs(pxNow - state._idlePx) < 0.35
+        and math_abs(pyNow - state._idlePy) < 0.35
+        and math_abs(facingNow - (state._idleFacing or 0)) < 0.008 then
+        local arrive = Safe.Number(db.gpsArriveYards, 12) or 12
+        if not (db.gpsAutoClear ~= false and wp.wx and wp.continent and instNow == wp.continent
+            and math_sqrt((wp.wx - pxNow) * (wp.wx - pxNow) + (wp.wy - pyNow) * (wp.wy - pyNow)) <= arrive) then
+            return
+        end
+    end
+    state._idleInst, state._idlePx, state._idlePy, state._idleFacing = instNow, pxNow, pyNow, facingNow
     RefreshRoutePlan()
     UpdateWorldPin()
     local guide = state.guide or wp
-    local inst, px, py = PlayerWorld()
+    local inst, px, py = instNow, pxNow, pyNow
     UpdateMinimapPathDots(guide, inst, px, py)
     local yards, rot = Aim(guide, inst, px, py)
     local destYards
@@ -2256,6 +2567,21 @@ function GPS.Update()
             payload.kind = (yards and yards <= 60) and "nearby" or "travel"
             payload.flying = flying and true or false
             payload.scale = scale
+            payload.travelKind = nil
+            payload.travelID = nil
+            payload.travelName = nil
+            payload.travelDest = nil
+            if guide and (guide.kind == "teleport" or guide.kind == "hearth") then
+                if guide.itemID then
+                    payload.travelKind = "item"
+                    payload.travelID = guide.itemID
+                elseif guide.spellID then
+                    payload.travelKind = "spell"
+                    payload.travelID = guide.spellID
+                end
+                payload.travelName = heading
+                payload.travelDest = detail
+            end
             shared.SetTarget("XiusMaps", payload)
         else
             local card = EnsureArrow()
@@ -2284,6 +2610,7 @@ function GPS.Update()
             if card.dist then
                 card.dist:SetText(distStr)
             end
+            ApplyFallbackTravel(card, guide, heading, detail)
         end
     else
         HideGuidance()
@@ -2293,14 +2620,20 @@ end
 function GPS.Start()
     if not state.evFrame then
         local ef = CreateFrame("Frame")
-        local evs = { "ZONE_CHANGED_NEW_AREA", "PLAYER_ENTERING_WORLD", "SPELL_UPDATE_COOLDOWN", "TAXIMAP_OPENED", "TAXIMAP_CLOSED" }
+        -- Cooldown and aura events fire constantly and do not change the route.
+        -- Hearth readiness and ground speed are sampled on the GPS tick instead.
+        local evs = { "ZONE_CHANGED_NEW_AREA", "PLAYER_ENTERING_WORLD", "TAXIMAP_OPENED", "TAXIMAP_CLOSED", "PLAYER_REGEN_ENABLED" }
         for i = 1, #evs do
             pcall(ef.RegisterEvent, ef, evs[i])
         end
-        if ef.RegisterUnitEvent then
-            pcall(ef.RegisterUnitEvent, ef, "UNIT_AURA", "player")
-        end
-        ef:SetScript("OnEvent", function()
+        ef:SetScript("OnEvent", function(_, event)
+            if event == "PLAYER_REGEN_ENABLED" then
+                local pending = state._fallbackTravel
+                if pending and pending.card then
+                    ApplyFallbackTravel(pending.card, pending.kind and { kind = "teleport", itemID = pending.kind == "item" and pending.id or nil, spellID = pending.kind == "spell" and pending.id or nil } or nil, pending.name, pending.dest)
+                end
+                return
+            end
             if state.waypoint then
                 state.routeDirty = true
             end
@@ -2315,16 +2648,25 @@ function GPS.Start()
     end
     local f = CreateFrame("Frame")
     f.acc = 0
+    f._wait = 0.12
     f:SetScript("OnUpdate", function(self, elapsed)
         if not state.waypoint then
             self:Hide()
             return
         end
         self.acc = self.acc + (Safe.Number(elapsed, 0.05) or 0.05)
-        if self.acc < 0.08 then
+        if self.acc < (self._wait or 0.12) then
             return
         end
         self.acc = 0
+        local nextWait = 0.12
+        if state._idlePx and GetUnitSpeed then
+            local okS, spd = pcall(GetUnitSpeed, "player")
+            if okS and (Safe.Number(spd, 0) or 0) > 0.1 then
+                nextWait = 0.08
+            end
+        end
+        self._wait = nextWait
         GPS.Update()
     end)
     if not state.waypoint then

@@ -450,6 +450,7 @@ ns.FanArtData = {
         start = 1,
     },
     [3065] = {
+        names = { "The Hall of Thanes", "Hall of Thanes" },
         floors = {
             { tiles = { ART .. "HallOfThanes1", ART .. "HallOfThanes2", ART .. "HallOfThanes3",
                         ART .. "HallOfThanes4", ART .. "HallOfThanes5", ART .. "HallOfThanes6" },

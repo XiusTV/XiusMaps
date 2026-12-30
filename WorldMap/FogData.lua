@@ -723,7 +723,6 @@ ns.FogOverlays = {
         { 256, 256, 335, 139, { 7958233 } },
         { 256, 288, 584, 139, { 7958235, 7958236 } },
         { 256, 256, 497, 145, { 7958241 } },
-        { 335, 424, 4, 198, { 7958263, 7958264, 7958265, 7958266 } },
         { 245, 256, 757, 205, { 7958262 } },
         { 256, 256, 239, 250, { 7958247 } },
         { 256, 128, 395, 277, { 7958248 } },
@@ -1305,5 +1304,14 @@ ns.FogOverlays = {
         { 288, 256, 348, 13, { 8097530, 8097531 } },
         { 320, 320, 335, 172, { 8097534, 8097535, 8097536, 8097537 } },
         { 256, 293, 399, 375, { 8097532, 8097533 } },
+    },
+}
+
+-- Non-discoverable overlay pieces (e.g. Tirisfal Glades far-western Whispering Forest coast)
+-- that C_MapExplorationInfo.GetExploredMapTextures never returns; revealed automatically
+-- once the zone's discoverable subzones are all explored so continent union fog clears them.
+ns.FogBonusReveals = {
+    [1420] = {
+        { 335, 424, 4, 198, { 7958263, 7958264, 7958265, 7958266 } },
     },
 }

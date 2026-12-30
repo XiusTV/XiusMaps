@@ -2,7 +2,7 @@
 ## Title: |cffFFD100Xius|r Maps
 ## Notes: Unified Azeroth world map, dungeon maps & routing, and flight master map. /xmaps
 ## Author: Xius
-## Version: 1.2.4
+## Version: 1.3.0
 ## IconTexture: Interface\Icons\INV_Misc_Map_01
 ## Group: XiusCore
 ## X-Part-Of: XiusCore
@@ -20,6 +20,7 @@ WorldMap\WorldZoom.lua
 WorldMap\WorldPins.lua
 WorldMap\WorldSearch.lua
 WorldMap\WorldQuestPane.lua
+WorldMap\ClassicQuestLog.lua
 WorldMap\WorldOverlays.lua
 Dungeon\Data.lua
 Dungeon\Encounters.lua
@@ -27,6 +28,8 @@ Dungeon\FloorArtData.lua
 Dungeon\FanArtData.lua
 Dungeon\ParchmentRoutes.lua
 Dungeon\EntranceData.lua
+Dungeon\LootData.lua
+Dungeon\DungeonHub.lua
 Dungeon\DungeonUI.lua
 Flight\TileEngine.lua
 Flight\FlightPaths.lua

@@ -21,6 +21,14 @@ local CreateFrame = CreateFrame
 local GameTooltip = GameTooltip
 local UnitFactionGroup = UnitFactionGroup
 local UnitLevel = UnitLevel
+local GetQuestDifficultyColor = GetQuestDifficultyColor
+local GetCreatureDifficultyColor = GetCreatureDifficultyColor
+local InCombatLockdown = InCombatLockdown
+local NavBar_GetNumButtons = NavBar_GetNumButtons
+local NavBar_GetButton = NavBar_GetButton
+local NavBar_CheckLength = NavBar_CheckLength
+local hooksecurefunc = hooksecurefunc
+local DecorateZoneName
 
 local Safe = ns.Safe
 local WM = ns.WorldMap
@@ -35,10 +43,10 @@ local TOWN_TEX = {
     Innkeeper = "Interface\\Minimap\\Tracking\\Innkeeper",
     Banker = "Interface\\Minimap\\Tracking\\Banker",
     Repair = "Interface\\Minimap\\Tracking\\Repair",
-    Trainer = "Interface\\Minimap\\Tracking\\Class",
-    Vendor = "Interface\\Minimap\\Tracking\\Ammunition",
     Auctioneer = "Interface\\Minimap\\Tracking\\Auctioneer",
+    FlightMaster = "Interface\\Minimap\\Tracking\\FlightMaster",
 }
+local FALLBACK_VENDOR_TEX = "Interface\\Icons\\INV_Misc_Bag_10"
 local MAX_FLIGHT_HOVER_LINES = 300
 local SIDES = { Neutral = 0, Horde = 1, Alliance = 2 }
 local PORTAL_FALLBACK = ns.Data.OCEAN_ROOT .. "maelstrom1.blp"
@@ -108,6 +116,13 @@ local ZONE_LEVELS = {
     [1452] = { 53, 60 }, -- Winterspring
     [1451] = { 55, 60 }, -- Silithus
     [1450] = { 50, 60 }, -- Moonglade
+    -- WoW Forever
+    [2482] = { 52, 60 }, -- Mount Hyjal
+    [2521] = { 1, 12 },  -- Zephras Isle
+    [2665] = { 1, 12 },  -- Zephras Isle
+    [2548] = { 36, 44 }, -- Riverglades
+    [2652] = { 36, 44 }, -- Shen'dralas
+    [2524] = { 30, 60 }, -- Darkspear Islands
 }
 
 local flightPool = {}
@@ -416,6 +431,22 @@ local function AcquireButton(pool, parent, kind)
                 ns.Dungeon.Open(self._instanceID, self._floor)
             end
         end)
+    elseif kind == "town" then
+        btn._service = nil
+        btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        btn:SetScript("OnClick", function(self, button)
+            local service = self._service
+            if not (service and service.mapID and service.x and service.y) then
+                return
+            end
+            local navigate = button == "LeftButton" and IsControlKeyDown and IsControlKeyDown()
+            if navigate and ns.GPS and ns.GPS.SetWaypoint then
+                ns.GPS.SetWaypoint(service.mapID, service.x, service.y, service.name)
+            end
+            if WM.FocusMapPoint then
+                WM.FocusMapPoint(service.mapID, service.x, service.y)
+            end
+        end)
     end
     pool[#pool + 1] = btn
     return btn
@@ -486,15 +517,21 @@ local function DrawFlights(parent, host, cw, ch, invScale)
                 btn:SetPoint("CENTER", parent, "TOPLEFT", u * cw, -v * ch)
                 btn._title = item.name
                 btn._known = item.known
-                btn.tex:SetTexture(ns.Data.ICON_ROOT .. "flight_crisp.tga", "CLAMP", "CLAMP", "LINEAR")
-                btn.tex:SetTexCoord(0, 1, 0, 1)
-                if btn.tex.SetDesaturated then
-                    pcall(btn.tex.SetDesaturated, btn.tex, not item.known)
+                if not btn._flightTexSet then
+                    btn.tex:SetTexture(ns.Data.ICON_ROOT .. "flight_crisp.tga", "CLAMP", "CLAMP", "LINEAR")
+                    btn.tex:SetTexCoord(0, 1, 0, 1)
+                    btn._flightTexSet = true
                 end
-                if item.known then
-                    btn.tex:SetVertexColor(1, 1, 1, 1)
-                else
-                    btn.tex:SetVertexColor(0.58, 0.62, 0.70, 0.85)
+                if btn._flightKnown ~= item.known then
+                    btn._flightKnown = item.known
+                    if btn.tex.SetDesaturated then
+                        pcall(btn.tex.SetDesaturated, btn.tex, not item.known)
+                    end
+                    if item.known then
+                        btn.tex:SetVertexColor(1, 1, 1, 1)
+                    else
+                        btn.tex:SetVertexColor(0.58, 0.62, 0.70, 0.85)
+                    end
                 end
                 btn:Show()
             end
@@ -515,7 +552,13 @@ local function PortalHostUV(e, host)
     return Geometry.WorldCoordsToHost(e.c, e.x, e.y, host)
 end
 
+local portalIndex
+
 local function ApplyPortalTexture(btn, raid)
+    if btn._portalRaid == raid then
+        return
+    end
+    btn._portalRaid = raid
     local atlasName = raid and "Raid" or "Dungeon"
     local atlasOK = false
     if btn.tex.SetAtlas then
@@ -540,8 +583,73 @@ local function ApplyPortalTexture(btn, raid)
     end
 end
 
-local function DrawPortalButton(parent, host, cw, ch, sz, instanceID, e, title, floor)
-    local u, v = PortalHostUV(e, host)
+local function BuildPortalIndex()
+    if portalIndex then
+        return portalIndex
+    end
+    local entrances = ns.DungeonEntrances
+    if type(entrances) ~= "table" then
+        return nil
+    end
+    local idx = { all = {}, byCont = {} }
+    local wings = ns.DungeonWingPortals
+    local wingIDs = {}
+    if type(wings) == "table" then
+        for i = 1, #wings do
+            wingIDs[wings[i].id] = true
+        end
+    end
+    local function addEntry(instanceID, e, fallbackTitle, floor)
+        local raid = e.raid and true or false
+        local rangeText
+        if e.label then
+            rangeText = e.label
+        elseif e.lo and e.hi then
+            rangeText = (e.lo == e.hi) and format("%s (Level %d)", raid and "Raid" or "Dungeon", e.lo)
+                or format("%s (Level %d-%d)", raid and "Raid" or "Dungeon", e.lo, e.hi)
+        else
+            rangeText = raid and "Raid" or "Dungeon"
+        end
+        local rec = {
+            instanceID = instanceID,
+            e = e,
+            title = e.name or fallbackTitle,
+            range = rangeText,
+            raid = raid,
+            floor = floor,
+        }
+        idx.all[#idx.all + 1] = rec
+        local cont = e.c
+        if cont == nil and e.map then
+            cont = Geometry.ContinentIndexForHost(e.map)
+        end
+        if cont ~= nil then
+            local bucket = idx.byCont[cont]
+            if not bucket then
+                bucket = {}
+                idx.byCont[cont] = bucket
+            end
+            bucket[#bucket + 1] = rec
+        end
+    end
+    for instanceID, e in pairs(entrances) do
+        if not wingIDs[instanceID] then
+            local meta = ns.DungeonData and ns.DungeonData[instanceID]
+            addEntry(instanceID, e, (meta and meta.name) or ("Instance " .. instanceID), nil)
+        end
+    end
+    if type(wings) == "table" then
+        for i = 1, #wings do
+            local portal = wings[i]
+            addEntry(portal.id, portal, portal.name, portal.floor)
+        end
+    end
+    portalIndex = idx
+    return portalIndex
+end
+
+local function DrawPortalButton(parent, host, cw, ch, sz, rec)
+    local u, v = PortalHostUV(rec.e, host)
     if not (u and v and u >= 0 and u <= 1 and v >= 0 and v <= 1) then
         return
     end
@@ -550,44 +658,25 @@ local function DrawPortalButton(parent, host, cw, ch, sz, instanceID, e, title, 
     btn:ClearAllPoints()
     btn:SetPoint("CENTER", parent, "TOPLEFT", u * cw, -v * ch)
     btn:SetFrameLevel((parent:GetFrameLevel() or 1) + 40)
-    btn._instanceID = instanceID
-    btn._floor = floor
-    btn._title = title
-    btn._raid = e.raid and true or false
-    if e.lo and e.hi then
-        btn._range = (e.lo == e.hi) and format("%s (Level %d)", e.raid and "Raid" or "Dungeon", e.lo)
-            or format("%s (Level %d-%d)", e.raid and "Raid" or "Dungeon", e.lo, e.hi)
-    else
-        btn._range = e.raid and "Raid" or "Dungeon"
-    end
-    ApplyPortalTexture(btn, e.raid and true or false)
+    btn._instanceID = rec.instanceID
+    btn._floor = rec.floor
+    btn._title = rec.title
+    btn._raid = rec.raid
+    btn._range = rec.range
+    ApplyPortalTexture(btn, rec.raid)
     btn:Show()
 end
 
 local function DrawPortals(parent, host, cw, ch, invScale)
-    local entrances = ns.DungeonEntrances
-    if type(entrances) ~= "table" then
+    local idx = BuildPortalIndex()
+    if not idx then
         return
     end
     local sz = PIN_SIZE_PORTAL * invScale
-    local wings = ns.DungeonWingPortals
-    local wingIDs = {}
-    if type(wings) == "table" then
-        for i = 1, #wings do
-            wingIDs[wings[i].id] = true
-        end
-    end
-    for instanceID, e in pairs(entrances) do
-        if not wingIDs[instanceID] then
-            local meta = ns.DungeonData and ns.DungeonData[instanceID]
-            pcall(DrawPortalButton, parent, host, cw, ch, sz, instanceID, e, (meta and meta.name) or ("Instance " .. instanceID), nil)
-        end
-    end
-    if type(wings) == "table" then
-        for i = 1, #wings do
-            local portal = wings[i]
-            pcall(DrawPortalButton, parent, host, cw, ch, sz, portal.id, portal, portal.name, portal.floor)
-        end
+    local cont = Geometry.ContinentIndexForHost(host)
+    local list = (cont ~= nil and idx.byCont[cont]) or idx.all
+    for i = 1, #list do
+        DrawPortalButton(parent, host, cw, ch, sz, list[i])
     end
 end
 
@@ -599,16 +688,29 @@ local function TownLabel(rec)
     if title:find("banker", 1, true) then
         return "Banker", "town"
     end
-    if title:find("repair", 1, true) then
-        return "Repair", "town"
-    end
     if title:find("auctioneer", 1, true) then
         return "Auctioneer", "town"
+    end
+    if title:find("flight master", 1, true) or title:find("gryphon master", 1, true)
+        or title:find("wind rider", 1, true) or title:find("hippogryph", 1, true)
+        or title:find("bat handler", 1, true) then
+        return "FlightMaster", "town"
     end
     if rec and rec.kind == "trainer" then
         return "Trainer", "service"
     end
+    if title:find("repair", 1, true) or title:find("armorer", 1, true)
+        or title:find("blacksmith", 1, true) then
+        return "Repair", "town"
+    end
     return "Vendor", "service"
+end
+
+local function FactionAllowed(side, playerFaction)
+    if not side or side == "" or side == "Neutral" or not playerFaction or playerFaction == "" then
+        return true
+    end
+    return side == playerFaction
 end
 
 local function LoadTownServicesOptional()
@@ -622,25 +724,58 @@ local function LoadTownServicesOptional()
     if type(list) ~= "table" then
         return nil
     end
-    local services = {}
+    local idx = { all = {}, byMap = {}, byCont = {} }
+    local seen = {}
     for i = 1, #list do
         local rec = list[i]
         if rec and rec.mapID and rec.x and rec.y then
-            local label, group = TownLabel(rec)
-            services[#services + 1] = {
-                mapID = rec.mapID,
-                x = rec.x,
-                y = rec.y,
-                name = rec.name,
-                title = rec.title,
-                label = label,
-                group = group,
-                kind = rec.kind,
-                faction = rec.faction,
-            }
+            local mapID = Safe.Number(rec.mapID)
+            local x, y = Safe.Number(rec.x), Safe.Number(rec.y)
+            if mapID and x and y then
+                local dedupKey = string.lower(rec.name or "") .. ":" .. tostring(mapID) .. ":" .. format("%.3f:%.3f", x, y)
+                if not seen[dedupKey] then
+                    seen[dedupKey] = true
+                    local label, group = TownLabel(rec)
+                    local icon = TOWN_TEX[label]
+                    if not icon and ns.Services and ns.Services.TypeIcon and (rec.kind == "shop" or rec.kind == "trainer") then
+                        icon = ns.Services.TypeIcon(rec)
+                    end
+                    if not icon and label == "Trainer" then
+                        icon = "Interface\\Minimap\\Tracking\\Class"
+                    end
+                    local entry = {
+                        mapID = mapID,
+                        x = x,
+                        y = y,
+                        name = rec.name,
+                        title = rec.title,
+                        label = label,
+                        group = group,
+                        kind = rec.kind,
+                        faction = rec.faction,
+                        icon = icon or FALLBACK_VENDOR_TEX,
+                    }
+                    idx.all[#idx.all + 1] = entry
+                    local mb = idx.byMap[mapID]
+                    if not mb then
+                        mb = {}
+                        idx.byMap[mapID] = mb
+                    end
+                    mb[#mb + 1] = entry
+                    local cont = Geometry.ContinentIndexForHost(mapID)
+                    if cont ~= nil then
+                        local cb = idx.byCont[cont]
+                        if not cb then
+                            cb = {}
+                            idx.byCont[cont] = cb
+                        end
+                        cb[#cb + 1] = entry
+                    end
+                end
+            end
         end
     end
-    townCache = services
+    townCache = idx
     return townCache
 end
 
@@ -666,12 +801,12 @@ local function ServiceVisible(rec, showTowns, showServices)
 end
 
 local function PlaceTownButton(parent, host, cw, ch, invScale, rec, drawn)
-    local mapID = Safe.Number(rec.mapID)
-    local x, y = Safe.Number(rec.x), Safe.Number(rec.y)
-    if not (mapID and x and y) then
-        return drawn
+    local u, v
+    if rec.mapID == host then
+        u, v = rec.x, rec.y
+    else
+        u, v = Geometry.Convert(rec.mapID, host, rec.x, rec.y)
     end
-    local u, v = Geometry.Convert(mapID, host, x, y)
     if not (u and v and u >= -0.02 and u <= 1.02 and v >= -0.02 and v <= 1.02) then
         return drawn
     end
@@ -681,83 +816,45 @@ local function PlaceTownButton(parent, host, cw, ch, invScale, rec, drawn)
     btn:ClearAllPoints()
     btn:SetPoint("CENTER", parent, "TOPLEFT", u * cw, -v * ch)
     btn._title = rec.name
-    btn._sub = rec.label or rec.title
+    btn._sub = (rec.title and rec.title ~= "" and rec.title) or rec.label
     btn._service = rec
-    btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-    btn:SetScript("OnClick", function(self, button)
-        local service = self._service
-        if not (service and service.mapID and service.x and service.y) then
-            return
-        end
-        local navigate = button == "LeftButton" and IsControlKeyDown and IsControlKeyDown()
-        if navigate and ns.GPS and ns.GPS.SetWaypoint then
-            ns.GPS.SetWaypoint(service.mapID, service.x, service.y, service.name)
-        end
-        if WM.FocusMapPoint then
-            WM.FocusMapPoint(service.mapID, service.x, service.y)
-        end
-    end)
-    local icon = TOWN_TEX[rec.label]
-    if not icon and ns.Services and ns.Services.TypeIcon and (rec.kind == "shop" or rec.kind == "trainer") then
-        icon = ns.Services.TypeIcon(rec)
+    local icon = rec.icon or FALLBACK_VENDOR_TEX
+    if btn._texIcon ~= icon then
+        btn._texIcon = icon
+        btn.tex:SetTexture(icon)
+        btn.tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        btn.tex:SetVertexColor(1, 1, 1, 1)
     end
-    btn.tex:SetTexture(icon or "Interface\\Minimap\\Tracking\\Repair")
-    btn.tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-    btn.tex:SetVertexColor(1, 1, 1, 1)
     btn:Show()
     return drawn + 1
 end
 
 local function DrawTowns(parent, host, cw, ch, invScale, showTowns, showServices)
+    if not (showTowns or showServices) then
+        return 0
+    end
+    local idx = LoadTownServicesOptional()
+    if type(idx) ~= "table" then
+        return 0
+    end
+    local list
+    if Geometry.IsZoneHost(host) then
+        list = idx.byMap[host]
+    else
+        local cont = Geometry.ContinentIndexForHost(host)
+        list = (cont ~= nil and idx.byCont[cont]) or idx.all
+    end
+    if not list then
+        return 0
+    end
     local drawn = 0
-    local seen = {}
-    local function remember(rec)
-        local key = string.lower(rec.name or "") .. ":" .. tostring(rec.mapID or 0) .. ":" .. string.format("%.3f:%.3f", rec.x or 0, rec.y or 0)
-        if seen[key] then
-            return false
-        end
-        seen[key] = true
-        return true
-    end
-    if showTowns or showServices then
-        local services = LoadTownServicesOptional()
-        if type(services) == "table" then
-            for i = 1, #services do
-                local rec = services[i]
-                if ServiceVisible(rec, showTowns, showServices) and remember(rec) then
-                    drawn = PlaceTownButton(parent, host, cw, ch, invScale, rec, drawn)
-                    if drawn >= 450 then
-                        return drawn
-                    end
-                end
-            end
-        end
-    end
-    if showServices and ns.Services and ns.Services.List then
-        local faction = UnitFactionGroup and UnitFactionGroup("player") or nil
-        local list = ns.Services.List()
-        if type(list) == "table" then
-            for i = 1, #list do
-                local rec = list[i]
-                local side = rec and rec.faction
-                local allowed = (not side or side == "" or side == "Neutral" or not faction or side == faction)
-                if allowed and rec and rec.mapID and rec.x and rec.y and remember(rec) then
-                    local pin = {
-                        mapID = rec.mapID,
-                        x = rec.x,
-                        y = rec.y,
-                        name = rec.name,
-                        title = rec.title,
-                        label = rec.kind == "trainer" and "Trainer" or "Vendor",
-                        group = "service",
-                        kind = rec.kind,
-                        faction = rec.faction,
-                    }
-                    drawn = PlaceTownButton(parent, host, cw, ch, invScale, pin, drawn)
-                    if drawn >= 450 then
-                        return drawn
-                    end
-                end
+    local playerFaction = Safe.String(UnitFactionGroup and UnitFactionGroup("player"))
+    for i = 1, #list do
+        local rec = list[i]
+        if FactionAllowed(rec.faction, playerFaction) and ServiceVisible(rec, showTowns, showServices) then
+            drawn = PlaceTownButton(parent, host, cw, ch, invScale, rec, drawn)
+            if drawn >= 450 then
+                return drawn
             end
         end
     end
@@ -782,7 +879,11 @@ local function DrawWorldLabels(parent, host, cw, ch, zoom, invScale)
                     labelPool[i] = fs
                 end
                 local fsScale = math_max(0.04, math_min(2.5, invScale))
-                fs:SetText(spec.text)
+                local label = spec.text
+                if spec.text == "ZEPHRAS ISLE" then
+                    label = DecorateZoneName(2521, spec.text)
+                end
+                fs:SetText(label)
                 fs:SetTextColor(spec.color[1], spec.color[2], spec.color[3], spec.large and 0.92 or 0.88)
                 fs:SetScale(fsScale)
                 fs:ClearAllPoints()
@@ -793,18 +894,74 @@ local function DrawWorldLabels(parent, host, cw, ch, zoom, invScale)
     end
 end
 
-local function LevelRangeColor(pl, lo, hi)
-    if pl >= hi + 3 then
-        return "|cff9d9d9d"
-    elseif pl >= hi - 2 then
-        return "|cff40c040"
-    elseif pl + 5 <= lo then
-        return "|cffff4040"
-    elseif pl + 2 <= lo then
-        return "|cffff8040"
+local function PlayerLevel()
+    return Safe.Number(UnitLevel and UnitLevel("player"), 1) or 1
+end
+
+local function RangeColorLevel(pl, lo, hi)
+    if pl < lo then
+        return lo
+    end
+    if pl > hi then
+        return hi
+    end
+    return pl
+end
+
+local function DifficultyHex(level)
+    local color
+    if GetQuestDifficultyColor then
+        local ok, result = pcall(GetQuestDifficultyColor, level)
+        if ok and type(result) == "table" then
+            color = result
+        end
+    end
+    if not color and GetCreatureDifficultyColor then
+        local ok, result = pcall(GetCreatureDifficultyColor, level)
+        if ok and type(result) == "table" then
+            color = result
+        end
+    end
+    local r = color and Safe.Number(color.r)
+    local g = color and Safe.Number(color.g)
+    local b = color and Safe.Number(color.b)
+    if r and g and b then
+        return format("|cff%02x%02x%02x", math_floor(r * 255 + 0.5), math_floor(g * 255 + 0.5), math_floor(b * 255 + 0.5))
     end
     return "|cffffd100"
 end
+
+local function LevelRangeText(mapID)
+    local range = mapID and ZONE_LEVELS[mapID]
+    if not range then
+        return nil
+    end
+    local pl = PlayerLevel()
+    local hex = DifficultyHex(RangeColorLevel(pl, range[1], range[2]))
+    return format("%s(%d–%d)|r", hex, range[1], range[2])
+end
+
+DecorateZoneName = function(mapID, name)
+    if not name or name == "" then
+        return name
+    end
+    local rangeText = LevelRangeText(mapID)
+    if not rangeText then
+        return name
+    end
+    return name .. " " .. rangeText
+end
+
+ns.ZoneLevels = {
+    Get = function(mapID)
+        local range = mapID and ZONE_LEVELS[mapID]
+        if not range then
+            return nil
+        end
+        return range[1], range[2]
+    end,
+    Decorate = DecorateZoneName,
+}
 
 local function GetZoneName(zoneID)
     local cached = zoneNameCache[zoneID]
@@ -823,43 +980,111 @@ local function GetZoneName(zoneID)
 end
 
 local function DrawZoneLabels(parent, host, cw, ch, zoom, invScale)
-    if zoom < 1.50 or zoom > 6.0 then
+    if Geometry.IsZoneHost and Geometry.IsZoneHost(host) then
         return
     end
-    local pl = Safe.Number(UnitLevel and UnitLevel("player"), 60) or 60
+    if host ~= Geometry.WorldMapID() and not (Geometry.IsContinentHost and Geometry.IsContinentHost(host)) then
+        return
+    end
     local fsScale = math_max(0.04, math_min(2.5, invScale))
     for zoneID, range in pairs(ZONE_LEVELS) do
-        local l, r, t, b = Geometry.GetWorldRect(zoneID)
-        if l and r and t and b then
-            local cx, cy = (l + r) * 0.5, (t + b) * 0.5
-            local u, v = Geometry.Convert(Geometry.WorldMapID(), host, cx, cy)
-            if u and v and u >= -0.08 and u <= 1.08 and v >= -0.08 and v <= 1.08 then
-                local name = GetZoneName(zoneID)
-                if name then
-                    local fs = zoneLabelPool[zoneID]
-                    if fs and fs.GetParent and fs:GetParent() ~= parent then
-                        fs:Hide()
-                        fs = nil
+        if zoneID ~= 2521 and zoneID ~= 2665 and zoneID ~= 2524 then
+            local l, r, t, b = Geometry.GetWorldRect(zoneID)
+            if l and r and t and b then
+                local cx, cy = (l + r) * 0.5, (t + b) * 0.5
+                local u, v = Geometry.Convert(Geometry.WorldMapID(), host, cx, cy)
+                if u and v and u >= -0.08 and u <= 1.08 and v >= -0.08 and v <= 1.08 then
+                    local name = GetZoneName(zoneID)
+                    if name then
+                        local fs = zoneLabelPool[zoneID]
+                        if fs and fs.GetParent and fs:GetParent() ~= parent then
+                            fs:Hide()
+                            fs = nil
+                        end
+                        if not fs then
+                            fs = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+                            fs:SetJustifyH("CENTER")
+                            fs:SetShadowOffset(1, -1)
+                            fs:SetShadowColor(0, 0, 0, 0.95)
+                            zoneLabelPool[zoneID] = fs
+                        end
+                        fs:SetText(DecorateZoneName(zoneID, name))
+                        fs:SetTextColor(1.0, 0.92, 0.68, 0.92)
+                        fs:SetScale(fsScale)
+                        fs:ClearAllPoints()
+                        fs:SetPoint("CENTER", parent, "TOPLEFT", (u * cw) / fsScale, -(v * ch) / fsScale)
+                        fs:Show()
                     end
-                    if not fs then
-                        fs = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-                        fs:SetJustifyH("CENTER")
-                        fs:SetShadowOffset(1, -1)
-                        fs:SetShadowColor(0, 0, 0, 0.95)
-                        zoneLabelPool[zoneID] = fs
-                    end
-                    local colorHex = LevelRangeColor(pl, range[1], range[2])
-                    fs:SetText(format("%s\n%s(%d-%d)|r", name, colorHex, range[1], range[2]))
-                    fs:SetTextColor(1.0, 0.92, 0.68, 0.92)
-                    fs:SetScale(fsScale)
-                    fs:ClearAllPoints()
-                    fs:SetPoint("CENTER", parent, "TOPLEFT", (u * cw) / fsScale, -(v * ch) / fsScale)
-                    fs:Show()
                 end
             end
         end
     end
 end
+
+local navBarDirty = false
+
+local navBarHooked = false
+
+local function RefreshNavBarLevels()
+    local map = _G.WorldMapFrame
+    local nav = map and map.NavBar
+    if not nav or not NavBar_GetNumButtons or not NavBar_GetButton then
+        return
+    end
+    if not navBarHooked and hooksecurefunc and nav.Refresh then
+        navBarHooked = true
+        hooksecurefunc(nav, "Refresh", function()
+            RefreshNavBarLevels()
+        end)
+    end
+    if InCombatLockdown and InCombatLockdown() then
+        navBarDirty = true
+        return
+    end
+    navBarDirty = false
+    local count = NavBar_GetNumButtons(nav) or 0
+    for i = 1, count do
+        local button = NavBar_GetButton(nav, i)
+        local mapID = button and button.id
+        local dataName = button and button.data and button.data.name
+        if button and mapID and dataName and button.SetText then
+            local text = DecorateZoneName(mapID, dataName)
+            button:SetText(text)
+            if button.text and button.text.GetStringWidth and button.SetWidth then
+                local extra = (button.MenuArrowButton and button.MenuArrowButton.IsShown and button.MenuArrowButton:IsShown()) and 53 or 30
+                button:SetWidth(button.text:GetStringWidth() + extra)
+            end
+        end
+    end
+    if NavBar_CheckLength then
+        NavBar_CheckLength(nav)
+    end
+end
+
+ns.ZoneLevels.RefreshNavBar = RefreshNavBarLevels
+
+local levelWatch = CreateFrame("Frame")
+levelWatch:RegisterEvent("PLAYER_LEVEL_UP")
+levelWatch:RegisterEvent("PLAYER_REGEN_ENABLED")
+levelWatch:SetScript("OnEvent", function(_, event)
+    if event == "PLAYER_REGEN_ENABLED" and not navBarDirty then
+        return
+    end
+    WM.pinsDirty = true
+    WM._coordCX, WM._coordCY = nil, nil
+    WM._coordCursorText = nil
+    local mapOpen = _G.WorldMapFrame and _G.WorldMapFrame:IsShown()
+    if event == "PLAYER_LEVEL_UP" and (not mapOpen or (InCombatLockdown and InCombatLockdown())) then
+        WM.pendingPinUpdate = true
+    elseif WM.Refresh then
+        WM.Refresh()
+    end
+    if mapOpen and not (InCombatLockdown and InCombatLockdown()) then
+        RefreshNavBarLevels()
+    else
+        navBarDirty = true
+    end
+end)
 
 local function UpdateTransitLineThickness(invScale)
     local coreW = math_max(0.55, 2.0 * invScale)
@@ -1089,11 +1314,14 @@ local function DrawTransit(parent, host, cw, ch, zoom, invScale, showPaths, hadH
                     btn._hub = hub
                     btn._route = nil
                     btn._dest = nil
-                    btn.tex:SetTexture(iconRoot .. "zeppelin.blp", "CLAMP", "CLAMP", "TRILINEAR")
-                    btn.tex:SetTexCoord(0, 1, 0, 1)
-                    btn.tex:SetVertexColor(1, 1, 1, 1)
-                    if btn.hl then
-                        btn.hl:SetTexture(iconRoot .. "zeppelin_lit.blp", "CLAMP", "CLAMP", "TRILINEAR")
+                    if btn._transitKind ~= "zeppelin" then
+                        btn._transitKind = "zeppelin"
+                        btn.tex:SetTexture(iconRoot .. "zeppelin.blp", "CLAMP", "CLAMP", "TRILINEAR")
+                        btn.tex:SetTexCoord(0, 1, 0, 1)
+                        btn.tex:SetVertexColor(1, 1, 1, 1)
+                        if btn.hl then
+                            btn.hl:SetTexture(iconRoot .. "zeppelin_lit.blp", "CLAMP", "CLAMP", "TRILINEAR")
+                        end
                     end
                     btn:Show()
                 end
@@ -1151,11 +1379,14 @@ local function DrawTransit(parent, host, cw, ch, zoom, invScale, showPaths, hadH
             btn._hub = hub
             btn._route = rt
             btn._dest = dest
-            btn.tex:SetTexture(iconRoot .. "ship.blp", "CLAMP", "CLAMP", "TRILINEAR")
-            btn.tex:SetTexCoord(0, 1, 0, 1)
-            btn.tex:SetVertexColor(1, 1, 1, 1)
-            if btn.hl then
-                btn.hl:SetTexture(iconRoot .. "ship_lit.blp", "CLAMP", "CLAMP", "TRILINEAR")
+            if btn._transitKind ~= "ship" then
+                btn._transitKind = "ship"
+                btn.tex:SetTexture(iconRoot .. "ship.blp", "CLAMP", "CLAMP", "TRILINEAR")
+                btn.tex:SetTexCoord(0, 1, 0, 1)
+                btn.tex:SetVertexColor(1, 1, 1, 1)
+                if btn.hl then
+                    btn.hl:SetTexture(iconRoot .. "ship_lit.blp", "CLAMP", "CLAMP", "TRILINEAR")
+                end
             end
             btn:Show()
         end)
@@ -1463,6 +1694,26 @@ local function DrawExplorePins(parent, host, cw, ch, invScale)
 end
 
 function WM.UpdatePins(parent, map, host, cw, ch)
+    local shown = map and map.IsShown and map:IsShown()
+    if not shown or (InCombatLockdown and InCombatLockdown()) then
+        WM.pendingPinUpdate = true
+        return
+    end
+    local container = map and map.GetCanvasContainer and map:GetCanvasContainer()
+    local scale = Safe.Number(container and container.GetCanvasScale and container:GetCanvasScale(), 1) or 1
+    local invScale = math_max(0.004, math_min(4.0, 1 / math_max(0.05, scale)))
+    local zoom = map and Geometry.GetZoom(map) or 1
+    if lastPinCtx.active and not WM.pinsDirty and lastPinCtx.parent == parent and lastPinCtx.host == host
+        and lastPinCtx.cw == cw and lastPinCtx.ch == ch and lastPinCtx.zoom == zoom and lastPinCtx.invScale == invScale then
+        if WM.DrawGuideRoute then
+            WM.DrawGuideRoute(parent, host, cw, ch, invScale)
+        end
+        if WM.DrawExternalPatrols then
+            WM.DrawExternalPatrols(parent, host, cw, ch, invScale)
+        end
+        return
+    end
+    WM.pinsDirty = nil
     Recycle(flightPool)
     Recycle(portalPool)
     Recycle(townPool)
@@ -1486,13 +1737,12 @@ function WM.UpdatePins(parent, map, host, cw, ch)
         if servicePin then
             servicePin:Hide()
         end
+        if WM.HideExternalPatrols then
+            WM.HideExternalPatrols()
+        end
         SyncDuplicateTownsfolk(false, false, false)
         return
     end
-    local container = map:GetCanvasContainer()
-    local scale = Safe.Number(container and container.GetCanvasScale and container:GetCanvasScale(), 1) or 1
-    local invScale = math_max(0.004, math_min(4.0, 1 / math_max(0.05, scale)))
-    local zoom = Geometry.GetZoom(map)
     lastPinCtx.active = true
     lastPinCtx.parent = parent
     lastPinCtx.map = map
@@ -1534,6 +1784,9 @@ function WM.UpdatePins(parent, map, host, cw, ch)
     DrawServiceMark(parent, host, cw, ch, invScale)
     if WM.DrawGuideRoute then
         WM.DrawGuideRoute(parent, host, cw, ch, invScale)
+    end
+    if WM.DrawExternalPatrols then
+        WM.DrawExternalPatrols(parent, host, cw, ch, invScale)
     end
     if WM.UpdateOverlays then
         WM.UpdateOverlays(parent, map, host, cw, ch, zoom, invScale)
@@ -1628,12 +1881,13 @@ end
 -- Soft XiusGuide Route Hook (zero hard dependency; draws active + +1..+6)
 ---------------------------------------------------------------------------
 
-WM._guideRoute = { pins = {}, lines = {}, ticks = {}, pts = {}, hits = {}, byNpc = {} }
+WM._guideRoute = { pins = {}, lines = {}, outlines = {}, ticks = {}, pts = {}, hits = {}, byNpc = {} }
 
 local function HideGuideRoute()
     local gr = WM._guideRoute
     for i = 1, #gr.pins do gr.pins[i]:Hide() end
     for i = 1, #gr.lines do gr.lines[i]:Hide() end
+    for i = 1, #gr.outlines do gr.outlines[i]:Hide() end
     for i = 1, #gr.ticks do gr.ticks[i]:Hide() end
     for i = 1, #gr.hits do gr.hits[i]:Hide() end
     for k in pairs(gr.byNpc) do gr.byNpc[k] = nil end
@@ -1705,14 +1959,39 @@ local function AcquireGuidePin(parent, idx)
     if not pin then
         pin = CreateFrame("Button", nil, parent)
         pin:EnableMouse(true)
-        local bg = pin:CreateTexture(nil, "ARTWORK")
+        -- Outer metallic gold/bronze rim
+        local bg = pin:CreateTexture(nil, "ARTWORK", nil, 0)
         bg:SetAllPoints()
         bg:SetTexture(ns.Data.ICON_ROOT .. "badge_circle.tga")
         pin.bg = bg
+        -- Dark slate inner fill (#141414 @ 92% alpha) for high-contrast number readability
+        local inner = pin:CreateTexture(nil, "ARTWORK", nil, 1)
+        inner:SetPoint("TOPLEFT", 2, -2)
+        inner:SetPoint("BOTTOMRIGHT", -2, 2)
+        inner:SetTexture(ns.Data.ICON_ROOT .. "badge_circle.tga")
+        inner:SetVertexColor(0.08, 0.08, 0.08, 0.92)
+        pin.inner = inner
+        -- Centered step number (FRIZQT__.TTF + OUTLINE)
         local txt = pin:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        txt:SetPoint("CENTER", 0, 0)
+        txt:SetPoint("CENTER", 0, -0.5)
+        txt:SetJustifyH("CENTER")
+        txt:SetJustifyV("MIDDLE")
         txt:SetShadowOffset(1, -1)
         pin.txt = txt
+        -- Optional Blizzard ! / ? mini-icon at top-right corner for Accept / Turn-In stops
+        local qIcon = pin:CreateTexture(nil, "OVERLAY", nil, 2)
+        qIcon:SetSize(11, 11)
+        qIcon:SetPoint("TOPRIGHT", pin, "TOPRIGHT", 3, 3)
+        qIcon:Hide()
+        pin.qIcon = qIcon
+        -- Optional corner count pill for co-located stacked stops (never crammed inside main circle)
+        local stackFS = pin:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        stackFS:SetPoint("BOTTOMRIGHT", pin, "BOTTOMRIGHT", 5, -3)
+        stackFS:SetJustifyH("RIGHT")
+        stackFS:SetShadowOffset(1, -1)
+        stackFS:Hide()
+        pin.stackFS = stackFS
+
         pin:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             local hdr = self._title
@@ -1728,6 +2007,13 @@ local function AcquireGuidePin(parent, idx)
                     GameTooltip:AddLine("• " .. tostring(self._objectives[k]), 0.95, 0.95, 0.95, true)
                 end
             end
+            if type(self._stacked) == "table" and #self._stacked > 0 then
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine("Also at this location:", 0.65, 0.85, 1.0)
+                for k = 1, #self._stacked do
+                    GameTooltip:AddLine("  " .. tostring(self._stacked[k]), 0.92, 0.92, 0.92, true)
+                end
+            end
             GameTooltip:Show()
         end)
         pin:SetScript("OnLeave", function()
@@ -1741,7 +2027,28 @@ local function AcquireGuidePin(parent, idx)
     if pin.txt then
         pin.txt:SetScale(1)
     end
+    if pin.qIcon then
+        pin.qIcon:Hide()
+    end
+    if pin.stackFS then
+        pin.stackFS:Hide()
+    end
+    pin._stacked = nil
     return pin
+end
+
+local function AcquireGuideOutline(parent, idx)
+    local gr = WM._guideRoute
+    local line = gr.outlines[idx]
+    if line and line.GetParent and line:GetParent() ~= parent then
+        line:Hide()
+        line = nil
+    end
+    if not line and parent.CreateLine then
+        line = parent:CreateLine(nil, "BORDER", nil, 1)
+        gr.outlines[idx] = line
+    end
+    return line
 end
 
 local function AcquireGuideLine(parent, idx)
@@ -1752,7 +2059,7 @@ local function AcquireGuideLine(parent, idx)
         line = nil
     end
     if not line and parent.CreateLine then
-        line = parent:CreateLine(nil, "OVERLAY")
+        line = parent:CreateLine(nil, "BORDER", nil, 2)
         gr.lines[idx] = line
     end
     return line
@@ -1766,11 +2073,53 @@ local function AcquireGuideTick(parent, idx)
         tick = nil
     end
     if not tick then
-        tick = parent:CreateTexture(nil, "OVERLAY")
+        tick = parent:CreateTexture(nil, "ARTWORK", nil, 2)
         tick:SetTexture("Interface\\Minimap\\ROTATING-MINIMAPGUIDEARROW")
         gr.ticks[idx] = tick
     end
     return tick
+end
+
+local function ClipSegmentToRect(x1, y1, x2, y2, minX, maxX, minY, maxY)
+    local dx = x2 - x1
+    local dy = y2 - y1
+    local t0, t1 = 0, 1
+    local p1, q1 = -dx, x1 - minX
+    local p2, q2 = dx, maxX - x1
+    local p3, q3 = -dy, y1 - minY
+    local p4, q4 = dy, maxY - y1
+    local ps = { p1, p2, p3, p4 }
+    local qs = { q1, q2, q3, q4 }
+    for k = 1, 4 do
+        local p, q = ps[k], qs[k]
+        if p == 0 then
+            if q < 0 then return nil end
+        else
+            local r = q / p
+            if p < 0 then
+                if r > t1 then return nil end
+                if r > t0 then t0 = r end
+            else
+                if r < t0 then return nil end
+                if r < t1 then t1 = r end
+            end
+        end
+    end
+    if t0 >= t1 then return nil end
+    return x1 + t0 * dx, y1 + t0 * dy, x1 + t1 * dx, y1 + t1 * dy
+end
+
+local function GuideRouteThickness(host, invScale)
+    -- Canvas scale shrinks lines when the map is zoomed out, but a fixed
+    -- thickness still reads as a bar once the island is only a few dozen
+    -- pixels wide. Keep continent and world strokes thin, and never grow
+    -- them past the zone stroke.
+    local wide = (not Geometry.IsZoneHost(host)) or ((lastPinCtx.zoom or 1) < 1.8)
+    local scale = math_min(1, math_max(0.7, invScale or 1))
+    if wide then
+        return 1.05 * scale, 1.8 * scale
+    end
+    return 1.6 * scale, 2.7 * scale
 end
 
 function WM.DrawGuideRoute(parent, host, cw, ch, invScale)
@@ -1795,7 +2144,7 @@ function WM.DrawGuideRoute(parent, host, cw, ch, invScale)
     local pts = gr.pts
     for i = #pts, 1, -1 do pts[i] = nil end
 
-    local function pushNode(node, tag, r, g, b, sz)
+    local function pushNode(node, tag, r, g, b, sz, isActive)
         if type(node) ~= "table" or not node.mapID or not node.x or not node.y then
             return
         end
@@ -1805,39 +2154,110 @@ function WM.DrawGuideRoute(parent, host, cw, ch, invScale)
             if rawTitle and rawTitle ~= "" and type(node.stepNum) == "number" then
                 rawTitle = format("Step %d — %s", node.stepNum, rawTitle)
             end
+            -- Co-locate nearby stops (within 6px on canvas) into a single clean badge + tooltip stack
+            local px, py = u * cw, -v * ch
+            for k = 1, #pts do
+                local ex = pts[k]
+                local dx, dy = px - (ex.u * cw), py - (-ex.v * ch)
+                if (dx * dx + dy * dy) <= 36 then
+                    local st = ex.stacked
+                    if not st then
+                        st = {}
+                        ex.stacked = st
+                    end
+                    st[#st + 1] = rawTitle or tag
+                    return
+                end
+            end
             pts[#pts + 1] = {
                 u = u, v = v, tag = tag,
                 title = rawTitle,
                 sub = node.detail or node.sub or "",
                 objectives = node.objectives,
+                action = node.action or node.kind,
+                isActive = isActive and true or false,
                 r = r, g = g, b = b, sz = sz,
+                stacked = nil,
             }
         end
     end
 
     if route.corpse then
-        pushNode(active, "!", 1.0, 0.25, 0.25, 22)
+        pushNode(active, "!", 0.96, 0.25, 0.25, 22, true)
     else
         local travel = route.travel
         if type(travel) == "table" and travel.mapID then
-            pushNode(travel, "T", 0.30, 0.85, 1.0, 20)
+            pushNode(travel, "T", 0.00, 0.82, 1.00, 20, false)
         end
-        pushNode(active, "*", 1.0, 0.82, 0.15, 22)
+        -- Active step: bright Blizzard gold (#FFD100) medallion with clean "1"
+        pushNode(active, "1", 1.00, 0.82, 0.00, 22, true)
         local up = route.upcoming
         if type(up) == "table" then
             for i = 1, #up do
-                local alphaFade = math_max(0.45, 0.92 - (i - 1) * 0.08)
-                pushNode(up[i], "+" .. i, 0.35 * alphaFade, 0.88 * alphaFade, 0.55 * alphaFade, 16)
+                -- Upcoming steps: muted bronze/slate-gold rim with clean "2", "3", "4"...
+                pushNode(up[i], tostring(i + 1), 0.78, 0.66, 0.36, 18, false)
             end
         end
     end
 
     local scale = invScale or 1
-    local pinScale = math_max(0.05, math_min(4.0, scale))
-    local fontPath = _G.STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
-    local lvl = (parent.GetFrameLevel and parent:GetFrameLevel() or 1) + 11
+    local pinScale = math_max(0.35, math_min(2.2, scale))
+    local fontPath = "Fonts\\FRIZQT__.TTF"
+    local lvl = (parent.GetFrameLevel and parent:GetFrameLevel() or 1) + 12
     local lineIdx = 0
+    local outIdx = 0
     local tickIdx = 0
+    local poly = route.polyline or (active and active.polyline)
+    local hasPolyline = false
+    if type(poly) == "table" and #poly >= 4 and active.mapID then
+        local prevU, prevV, prevPrevU, prevPrevV
+        local innerThick, outerThick = GuideRouteThickness(host, invScale)
+        for i = 1, #poly, 2 do
+            local mx, my = poly[i], poly[i + 1]
+            if mx and my then
+                local u, v = Geometry.Convert(active.mapID, host, mx / 100, my / 100)
+                if u and v then
+                    -- Skip immediate backtrack A -> B -> A that creates a bowtie/triangle
+                    local isBacktrack = prevPrevU and prevPrevV
+                        and (math_abs(u - prevPrevU) < 0.002 and math_abs(v - prevPrevV) < 0.002)
+                    if prevU and prevV and not isBacktrack then
+                        local x1, y1 = prevU * cw, -prevV * ch
+                        local x2, y2 = u * cw, -v * ch
+                        local sx, sy, ex, ey = ClipSegmentToRect(x1, y1, x2, y2, 0, cw, -ch, 0)
+                        if sx then
+                            local dx, dy = ex - sx, ey - sy
+                            local dist = math_sqrt(dx * dx + dy * dy)
+                            if dist >= 6 then
+                                hasPolyline = true
+                                outIdx = outIdx + 1
+                                local outline = AcquireGuideOutline(parent, outIdx)
+                                if outline then
+                                    outline:SetThickness(outerThick)
+                                    outline:SetColorTexture(0.0, 0.0, 0.0, 0.68)
+                                    outline:SetStartPoint("TOPLEFT", parent, sx, sy)
+                                    outline:SetEndPoint("TOPLEFT", parent, ex, ey)
+                                    outline:Show()
+                                end
+                                lineIdx = lineIdx + 1
+                                local line = AcquireGuideLine(parent, lineIdx)
+                                if line then
+                                    line:SetThickness(innerThick)
+                                    line:SetColorTexture(1.00, 0.82, 0.00, 0.95)
+                                    line:SetStartPoint("TOPLEFT", parent, sx, sy)
+                                    line:SetEndPoint("TOPLEFT", parent, ex, ey)
+                                    line:Show()
+                                end
+                            end
+                        end
+                    end
+                    if not isBacktrack then
+                        prevPrevU, prevPrevV = prevU, prevV
+                        prevU, prevV = u, v
+                    end
+                end
+            end
+        end
+    end
     for i = 1, #pts do
         local p = pts[i]
         local px = p.u * cw
@@ -1845,49 +2265,108 @@ function WM.DrawGuideRoute(parent, host, cw, ch, invScale)
         local pin = AcquireGuidePin(parent, i)
         pin:SetScale(pinScale)
         pin:SetSize(p.sz, p.sz)
-        pin:SetFrameLevel(lvl + (i == 1 and 2 or 0))
+        pin:SetFrameLevel(lvl + (p.isActive and 3 or 1))
         pin:ClearAllPoints()
         pin:SetPoint("CENTER", parent, "TOPLEFT", px / pinScale, py / pinScale)
-        pin.bg:SetVertexColor(p.r, p.g, p.b, 0.95)
+        pin.bg:SetVertexColor(p.r, p.g, p.b, 0.98)
+        if pin.inner then
+            pin.inner:SetVertexColor(0.08, 0.08, 0.08, 0.92)
+        end
         if pin.txt then
             pin.txt:SetScale(1)
-            pin.txt:SetFont(fontPath, (p.sz >= 20) and 11 or 9, "OUTLINE")
+            pin.txt:SetFont(fontPath, p.isActive and 11 or 10, "OUTLINE")
+            if p.isActive then
+                pin.txt:SetTextColor(1.0, 0.86, 0.12, 1)
+            else
+                pin.txt:SetTextColor(0.95, 0.92, 0.82, 1)
+            end
             pin.txt:SetText(p.tag)
+        end
+        if pin.qIcon then
+            if p.action == "accept" then
+                pin.qIcon:SetTexture("Interface\\GossipFrame\\AvailableQuestIcon")
+                pin.qIcon:Show()
+            elseif p.action == "turnin" then
+                pin.qIcon:SetTexture("Interface\\GossipFrame\\ActiveQuestIcon")
+                pin.qIcon:Show()
+            else
+                pin.qIcon:Hide()
+            end
+        end
+        if pin.stackFS then
+            if p.stacked and #p.stacked > 0 then
+                pin.stackFS:SetFont(fontPath, 9, "OUTLINE")
+                pin.stackFS:SetTextColor(1.0, 0.84, 0.15, 1)
+                pin.stackFS:SetText("+" .. tostring(#p.stacked))
+                pin.stackFS:Show()
+            else
+                pin.stackFS:Hide()
+            end
         end
         pin._title = p.title
         pin._sub = p.sub
         pin._objectives = p.objectives
+        pin._stacked = p.stacked
         pin:Show()
 
         if i > 1 then
             local prev = pts[i - 1]
-            local x1, y1 = prev.u * cw, -prev.v * ch
-            local dx, dy = px - x1, py - y1
-            local dist = math_sqrt(dx * dx + dy * dy)
-            if dist >= 10 then
-                lineIdx = lineIdx + 1
-                local line = AcquireGuideLine(parent, lineIdx)
-                if line then
-                    line:SetThickness(math_max(1.5, 2.2 * scale))
-                    line:SetColorTexture(p.r, p.g, p.b, 0.65)
-                    line:SetStartPoint("TOPLEFT", parent, x1, y1)
-                    line:SetEndPoint("TOPLEFT", parent, px, py)
-                    line:Show()
-                end
-                if dist >= 36 then
-                    tickIdx = tickIdx + 1
-                    local tick = AcquireGuideTick(parent, tickIdx)
-                    if tick then
-                        local tsz = 12 * scale
-                        tick:SetSize(tsz, tsz)
-                        tick:ClearAllPoints()
-                        tick:SetPoint("CENTER", parent, "TOPLEFT", (x1 + px) * 0.5, (y1 + py) * 0.5)
-                        tick:SetVertexColor(p.r, p.g, p.b, 0.85)
-                        if tick.SetRotation then
-                            local ang = (math.atan2 or math.atan)(dy, dx) - (math.pi * 0.5)
-                            tick:SetRotation(ang)
+            -- When the yellow A* polyline is already drawn for the active leg, don't draw a
+            -- duplicate straight yellow line from travel -> active (which causes a bowtie/triangle).
+            local skipDupActiveLeg = hasPolyline and (i == 2) and (prev.tag == "T") and p.isActive
+            if not skipDupActiveLeg then
+                local x1, y1 = prev.u * cw, -prev.v * ch
+                local sx, sy, ex, ey = ClipSegmentToRect(x1, y1, px, py, 0, cw, -ch, 0)
+                if sx then
+                    local dx, dy = ex - sx, ey - sy
+                    local dist = math_sqrt(dx * dx + dy * dy)
+                    if dist >= 10 then
+                        -- Two-layer high-contrast route line strictly behind pins (BORDER sublevels 1 & 2)
+                        local isFirstLeg = (i == 2) and (not hasPolyline)
+                        local lr, lg, lb, la
+                        if isFirstLeg then
+                            lr, lg, lb, la = 1.00, 0.82, 0.00, 0.95 -- Warm gold (#FFD100)
+                        else
+                            lr, lg, lb, la = 0.00, 0.82, 1.00, 0.86 -- Crisp teal/cyan (#00D1FF)
                         end
-                        tick:Show()
+                        local innerThick, outerThick = GuideRouteThickness(host, invScale)
+
+                        outIdx = outIdx + 1
+                        local outline = AcquireGuideOutline(parent, outIdx)
+                        if outline then
+                            outline:SetThickness(outerThick)
+                            outline:SetColorTexture(0.0, 0.0, 0.0, 0.68)
+                            outline:SetStartPoint("TOPLEFT", parent, sx, sy)
+                            outline:SetEndPoint("TOPLEFT", parent, ex, ey)
+                            outline:Show()
+                        end
+
+                        lineIdx = lineIdx + 1
+                        local line = AcquireGuideLine(parent, lineIdx)
+                        if line then
+                            line:SetThickness(innerThick)
+                            line:SetColorTexture(lr, lg, lb, la)
+                            line:SetStartPoint("TOPLEFT", parent, sx, sy)
+                            line:SetEndPoint("TOPLEFT", parent, ex, ey)
+                            line:Show()
+                        end
+
+                        if dist >= 36 then
+                            tickIdx = tickIdx + 1
+                            local tick = AcquireGuideTick(parent, tickIdx)
+                            if tick then
+                                local tsz = 11 * pinScale
+                                tick:SetSize(tsz, tsz)
+                                tick:ClearAllPoints()
+                                tick:SetPoint("CENTER", parent, "TOPLEFT", (sx + ex) * 0.5, (sy + ey) * 0.5)
+                                tick:SetVertexColor(lr, lg, lb, 0.95)
+                                if tick.SetRotation then
+                                    local ang = (math.atan2 or math.atan)(dy, dx) - (math.pi * 0.5)
+                                    tick:SetRotation(ang)
+                                end
+                                tick:Show()
+                            end
+                        end
                     end
                 end
             end
@@ -1910,7 +2389,10 @@ function WM.DrawGuideRoute(parent, host, cw, ch, invScale)
                     local pg = isNpc and 0.84 or 0.78
                     local pb = isNpc and 1.00 or 0.22
                     local pa = emph and 0.88 or 0.52
-                    local thick = emph and math_max(2.0, 2.6 * scale) or math_max(1.4, 1.8 * scale)
+                    local thick = emph and 1.7 or 1.2
+                    if (not Geometry.IsZoneHost(host)) or ((lastPinCtx.zoom or 1) < 1.8) then
+                        thick = emph and 1.15 or 0.9
+                    end
 
                     local segList = gr.byNpc[pat.npcID]
                     if not segList then
@@ -1919,13 +2401,15 @@ function WM.DrawGuideRoute(parent, host, cw, ch, invScale)
                     end
 
                     local function addSeg(x1, y1, x2, y2)
+                        local sx, sy, ex, ey = ClipSegmentToRect(x1, y1, x2, y2, 0, cw, -ch, 0)
+                        if not sx then return end
                         lineIdx = lineIdx + 1
                         local line = AcquireGuideLine(parent, lineIdx)
                         if line then
                             line:SetThickness(thick)
                             line:SetColorTexture(pr, pg, pb, pa)
-                            line:SetStartPoint("TOPLEFT", parent, x1, y1)
-                            line:SetEndPoint("TOPLEFT", parent, x2, y2)
+                            line:SetStartPoint("TOPLEFT", parent, sx, sy)
+                            line:SetEndPoint("TOPLEFT", parent, ex, ey)
                             line:Show()
                             segList[#segList + 1] = line
                         end
@@ -1935,7 +2419,7 @@ function WM.DrawGuideRoute(parent, host, cw, ch, invScale)
                             hit:SetSize(16 * scale, 16 * scale)
                             hit:SetFrameLevel(hitLvl)
                             hit:ClearAllPoints()
-                            hit:SetPoint("CENTER", parent, "TOPLEFT", (x1 + x2) * 0.5, (y1 + y2) * 0.5)
+                            hit:SetPoint("CENTER", parent, "TOPLEFT", (sx + ex) * 0.5, (sy + ey) * 0.5)
                             hit._patrol = pat
                             hit._r, hit._g, hit._b = pr, pg, pb
                             hit._baseAlpha = pa
@@ -1977,6 +2461,238 @@ function WM.DrawGuideRoute(parent, host, cw, ch, invScale)
                 end
             end
         end
+    end
+end
+
+WM._extPatrols = {
+    lines = {},
+    outlines = {},
+    routes = {},
+    alphas = {},
+    ranks = {},
+    hooked = false,
+    queued = false,
+}
+
+local function HideExternalPatrols()
+    local ep = WM._extPatrols
+    for i = 1, #ep.lines do
+        ep.lines[i]:Hide()
+    end
+    for i = 1, #ep.outlines do
+        ep.outlines[i]:Hide()
+    end
+end
+WM.HideExternalPatrols = HideExternalPatrols
+
+local function GetExternalWaypoints()
+    local loader = _G.QuestieLoader
+    if type(loader) ~= "table" or type(loader.ImportModule) ~= "function" then
+        return nil, nil
+    end
+    local okW, qw = pcall(loader.ImportModule, loader, "QuestieWaypoints")
+    if not okW or type(qw) ~= "table" then
+        return nil, nil
+    end
+    if type(qw.paths) ~= "table" then
+        return nil, nil
+    end
+    local okM, wm = pcall(loader.ImportModule, loader, "WaypointMap")
+    return qw, (okM and type(wm) == "table") and wm or nil
+end
+
+function WM.DrawExternalPatrols(parent, host, cw, ch, invScale)
+    local ep = WM._extPatrols
+    if not parent or not host or not cw or not ch or cw <= 0 or ch <= 0 then
+        HideExternalPatrols()
+        return
+    end
+    local qw, wmMod = GetExternalWaypoints()
+    if not qw then
+        HideExternalPatrols()
+        return
+    end
+    if not ep.hooked and wmMod and type(wmMod.Invalidate) == "function" and type(hooksecurefunc) == "function" then
+        ep.hooked = true
+        hooksecurefunc(wmMod, "Invalidate", function()
+            if ep.queued then return end
+            if not (lastPinCtx.active and lastPinCtx.map and lastPinCtx.map.IsShown and lastPinCtx.map:IsShown()) then
+                return
+            end
+            if InCombatLockdown and InCombatLockdown() then
+                WM.pendingPinUpdate = true
+                return
+            end
+            ep.queued = true
+            local timer = _G.C_Timer
+            if timer and type(timer.After) == "function" then
+                timer.After(0, function()
+                    ep.queued = false
+                    if lastPinCtx.active and lastPinCtx.map and lastPinCtx.map.IsShown and lastPinCtx.map:IsShown()
+                        and not (InCombatLockdown and InCombatLockdown()) then
+                        WM.DrawExternalPatrols(lastPinCtx.parent, lastPinCtx.host, lastPinCtx.cw, lastPinCtx.ch, lastPinCtx.invScale)
+                    end
+                end)
+            else
+                ep.queued = false
+            end
+        end)
+    end
+
+    if (not Geometry.IsZoneHost(host)) and ((lastPinCtx.zoom or 1) < 1.4) then
+        HideExternalPatrols()
+        return
+    end
+
+    local routes = ep.routes
+    local alphas = ep.alphas
+    local ranks = ep.ranks
+    local w = _G.wipe
+    if w then
+        w(routes)
+        w(alphas)
+        w(ranks)
+    else
+        for k in pairs(routes) do routes[k] = nil end
+        for k in pairs(alphas) do alphas[k] = nil end
+        for k in pairs(ranks) do ranks[k] = nil end
+    end
+
+    local parentLvl = (parent.GetFrameLevel and parent:GetFrameLevel()) or 0
+    local worldAlphaFn = qw.WorldMapAlpha
+    local isHighFn = qw.IsHighlighted
+    local colorFn = qw.Color
+    local hasAny = false
+
+    for path in pairs(qw.paths) do
+        if type(path) == "table" and type(path.uiMapId) == "number"
+            and type(path.points) == "table" and #path.points >= 2 then
+            -- Skip native same-zone paths only when the external renderer sits above our pinLayer.
+            if path.uiMapId ~= host or parentLvl >= 2015 then
+                local alpha = 1
+                if type(worldAlphaFn) == "function" then
+                    local okA, a = pcall(worldAlphaFn, path)
+                    alpha = (okA and type(a) == "number") and a or nil
+                end
+                if alpha and alpha > 0 then
+                    local hi = false
+                    if type(isHighFn) == "function" then
+                        local okH, h = pcall(isHighFn, path)
+                        hi = (okH and h) and true or false
+                    end
+                    local rank = alpha + (hi and 2 or 0)
+                    local key = path.route or path
+                    local prevRank = ranks[key]
+                    if not prevRank or rank > prevRank then
+                        routes[key] = path
+                        alphas[key] = alpha
+                        ranks[key] = rank
+                        hasAny = true
+                    end
+                end
+            end
+        end
+    end
+
+    if not hasAny then
+        HideExternalPatrols()
+        return
+    end
+
+    local scale = invScale or 1
+    local innerThick = math_max(0.14, math_min(3.8, 2.6 * scale))
+    local outerThick = innerThick + math_max(0.12, math_min(2.2, 1.8 * scale))
+    local minSegSq = math_max(0.02, 1.5 * scale * scale)
+    local used = 0
+
+    for key, path in pairs(routes) do
+        local alpha = alphas[key] or 1
+        local r, g, b, ca
+        if type(colorFn) == "function" then
+            local okC, col = pcall(colorFn, path)
+            if okC and type(col) == "table" then
+                r, g, b, ca = col[1], col[2], col[3], col[4]
+            end
+        end
+        if not r then
+            if path.hostile then
+                r, g, b, ca = 0.95, 0.22, 0.22, 0.90
+            else
+                r, g, b, ca = 1.00, 0.82, 0.22, 0.85
+            end
+        end
+        local finalA = math_min(1, math_max(0, (ca or 0.9) * alpha))
+        local outA = math_min(0.85, finalA * 0.78)
+        local pts = path.points
+        local mapId = path.uiMapId
+        local prevX, prevY
+
+        for i = 1, #pts do
+            local pt = pts[i]
+            local px, py = pt and pt.x, pt and pt.y
+            if type(px) == "number" and type(py) == "number" then
+                local u, v = Geometry.Convert(mapId, host, px / 100, py / 100)
+                if u and v then
+                    local cx, cy = u * cw, -v * ch
+                    if prevX and prevY then
+                        local dx, dy = cx - prevX, cy - prevY
+                        if (dx * dx + dy * dy) >= minSegSq then
+                            local sx, sy, ex, ey = ClipSegmentToRect(prevX, prevY, cx, cy, 0, cw, -ch, 0)
+                            if sx then
+                                used = used + 1
+                                local outline = ep.outlines[used]
+                                if outline and outline.GetParent and outline:GetParent() ~= parent then
+                                    outline:Hide()
+                                    outline = nil
+                                end
+                                if not outline and parent.CreateLine then
+                                    outline = parent:CreateLine(nil, "BORDER", nil, 1)
+                                    ep.outlines[used] = outline
+                                end
+                                if outline then
+                                    outline:SetThickness(outerThick)
+                                    outline:SetColorTexture(0.0, 0.0, 0.0, outA)
+                                    outline:SetStartPoint("TOPLEFT", parent, sx, sy)
+                                    outline:SetEndPoint("TOPLEFT", parent, ex, ey)
+                                    outline:Show()
+                                end
+
+                                local line = ep.lines[used]
+                                if line and line.GetParent and line:GetParent() ~= parent then
+                                    line:Hide()
+                                    line = nil
+                                end
+                                if not line and parent.CreateLine then
+                                    line = parent:CreateLine(nil, "BORDER", nil, 2)
+                                    ep.lines[used] = line
+                                end
+                                if line then
+                                    line:SetThickness(innerThick)
+                                    line:SetColorTexture(r, g, b, finalA)
+                                    line:SetStartPoint("TOPLEFT", parent, sx, sy)
+                                    line:SetEndPoint("TOPLEFT", parent, ex, ey)
+                                    line:Show()
+                                end
+                            end
+                            prevX, prevY = cx, cy
+                        end
+                    else
+                        prevX, prevY = cx, cy
+                    end
+                else
+                    prevX, prevY = nil, nil
+                end
+            else
+                prevX, prevY = nil, nil
+            end
+        end
+    end
+
+    for i = used + 1, #ep.lines do
+        ep.lines[i]:Hide()
+    end
+    for i = used + 1, #ep.outlines do
+        ep.outlines[i]:Hide()
     end
 end
 

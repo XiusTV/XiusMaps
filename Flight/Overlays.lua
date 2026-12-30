@@ -527,13 +527,24 @@ function Overlays.Init(viewport)
     ticker.acc = 0
     ticker:SetScript("OnUpdate", function(self, elapsed)
         if not (ns.UI and ns.UI.frame and ns.UI.frame:IsShown()) then
+            self:Hide()
             return
         end
         self.acc = self.acc + (Safe.Number(elapsed, 0.05) or 0.05)
-        if self.acc < 0.12 then
+        if self.acc < 0.20 then
             return
         end
         self.acc = 0
+        if _G.InCombatLockdown then
+            local ok, locked = pcall(_G.InCombatLockdown)
+            if ok and locked then
+                local cam = ns.State and ns.State.cam
+                if cam then
+                    RefreshPlayer(cam, Safe.Width(state.viewport, 860) or 860, Safe.Height(state.viewport, 560) or 560)
+                end
+                return
+            end
+        end
         Overlays.Refresh()
         local unit = ns.State and ns.State.followUnit
         if not unit and DB().followPlayer then
@@ -604,6 +615,9 @@ end
 function Overlays.Refresh(cam, vw, vh)
     if not state.layer then
         return
+    end
+    if state.ticker and ns.UI and ns.UI.frame and ns.UI.frame:IsShown() then
+        state.ticker:Show()
     end
     cam = cam or (ns.State and ns.State.cam)
     if not cam then

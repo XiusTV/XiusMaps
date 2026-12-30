@@ -136,10 +136,14 @@ local function Remember(kind, extra)
     rec.y = y
     rec.zone = zone
     rec.seen = rec.seen or 0
-    rec.seen = rec.seen + 1
+    if not (extra and extra.keepSeen) then
+        rec.seen = rec.seen + 1
+    end
     if extra then
         for k, v in pairs(extra) do
-            rec[k] = v
+            if k ~= "keepSeen" then
+                rec[k] = v
+            end
         end
     end
     db.services[key] = rec
@@ -147,25 +151,58 @@ local function Remember(kind, extra)
     return rec
 end
 
+local function VendorSearchOn()
+    local db = _G.XiusCoreDB
+    local qol = type(db) == "table" and db.qol or nil
+    if type(qol) == "table" and qol.vendorSearchEnabled == false then
+        return false
+    end
+    return true
+end
+
+local function MerchantItemID(index)
+    if type(GetMerchantItemID) == "function" then
+        local ok, id = pcall(GetMerchantItemID, index)
+        id = ok and Safe.Number(id) or nil
+        if id then
+            return id
+        end
+    end
+    if type(GetMerchantItemLink) == "function" then
+        local ok, link = pcall(GetMerchantItemLink, index)
+        link = ok and Safe.String(link) or nil
+        if link then
+            return tonumber(link:match("item:(%d+)"))
+        end
+    end
+    return nil
+end
+
 local function ReadMerchant()
     local items = {}
+    local itemIndex = {}
     if type(GetMerchantNumItems) ~= "function" or type(GetMerchantItemInfo) ~= "function" then
-        return items
+        return items, itemIndex
     end
     local okN, count = pcall(GetMerchantNumItems)
     count = okN and Safe.Number(count, 0) or 0
     for i = 1, count do
         local ok, name, _, price, qty = pcall(GetMerchantItemInfo, i)
         name = ok and Safe.String(name) or nil
+        local itemID = MerchantItemID(i)
         if name then
             items[#items + 1] = {
                 name = name,
+                itemID = itemID,
                 price = Safe.Number(price, 0) or 0,
                 qty = Safe.Number(qty, 1) or 1,
             }
+            if itemID then
+                itemIndex[itemID] = name
+            end
         end
     end
-    return items
+    return items, itemIndex
 end
 
 local function ReadTrainer()
@@ -190,8 +227,30 @@ local function ReadTrainer()
     return spells
 end
 
+local merchantVisit = false
+
 function Services.OnMerchant()
-    Remember("shop", { items = ReadMerchant() })
+    if not VendorSearchOn() then
+        return
+    end
+    local items, itemIndex = ReadMerchant()
+    local name = TargetName()
+    local mapID, x, y, zone = PlayerSpot()
+    Remember("shop", {
+        items = itemIndex,
+        itemList = items,
+        itemIndex = itemIndex,
+        vendorName = name,
+        zone = zone,
+        mapID = mapID,
+        coords = (x and y) and { x = x, y = y } or nil,
+        keepSeen = merchantVisit,
+    })
+    merchantVisit = true
+end
+
+function Services.OnMerchantClosed()
+    merchantVisit = false
 end
 
 function Services.OnTrainer()
@@ -242,17 +301,15 @@ local function TryMap(instance, mapID, wx, wy)
     if instance == nil or not (mapID and C_Map and C_Map.GetMapPosFromWorldPos and CreateVector2D) then
         return nil
     end
-    local orders = { { wx, wy }, { wy, wx } }
-    for i = 1, 2 do
-        local ok, pos = pcall(function()
-            local _, mapPos = C_Map.GetMapPosFromWorldPos(instance, CreateVector2D(orders[i][1], orders[i][2]), mapID)
-            return mapPos
-        end)
-        if ok and pos and not Safe.IsSecret(pos) then
-            local x, y = Safe.XY(pos)
-            if Inside(x, y) then
-                return mapID, Clamp(x), Clamp(y)
-            end
+    -- Same world-axis order as GPS and the flight-master table.
+    local ok, pos = pcall(function()
+        local _, mapPos = C_Map.GetMapPosFromWorldPos(instance, CreateVector2D(wx, wy), mapID)
+        return mapPos
+    end)
+    if ok and pos and not Safe.IsSecret(pos) then
+        local x, y = Safe.XY(pos)
+        if Inside(x, y) then
+            return mapID, Clamp(x), Clamp(y)
         end
     end
     return nil
@@ -301,7 +358,10 @@ local function InstanceOf(entry, prefer)
 end
 
 local function PlaceOnMap(entry)
-    local wx, wy = Safe.Number(entry.x), Safe.Number(entry.y)
+    -- The catalog stores the two world axes reversed. Hans Weston is saved as
+    -- -4370.10, -3797.80, while the creature position and C_Map use -3798, -4368.
+    -- Flight masters already use that C_Map order, which is why Baldruc stays on Theramore.
+    local wx, wy = Safe.Number(entry.y), Safe.Number(entry.x)
     if not (wx and wy) then
         return nil
     end
@@ -527,6 +587,12 @@ function Services.List(kind)
                     if rec.items then
                         out[i].items = rec.items
                     end
+                    if rec.itemList then
+                        out[i].itemList = rec.itemList
+                    end
+                    if rec.itemIndex then
+                        out[i].itemIndex = rec.itemIndex
+                    end
                     if rec.spells then
                         out[i].spells = rec.spells
                     end
@@ -600,16 +666,19 @@ local TYPE_ICON = {
     ["Pet Trainer"] = "Interface\\Icons\\Ability_Hunter_BeastCall",
     Riding = "Interface\\Icons\\Ability_Mount_RidingHorse",
     Weapons = "Interface\\Icons\\INV_Sword_04",
-    Armor = "Interface\\Icons\\INV_Chest_Chain_05",
-    ["Food & Drink"] = "Interface\\Icons\\INV_Misc_Food_15",
-    Reagents = "Interface\\Icons\\INV_Misc_Dust_02",
-    ["Trade Supplies"] = "Interface\\Icons\\INV_Misc_Bag_10",
+    Armor = "Interface\\Minimap\\Tracking\\Repair",
+    Repair = "Interface\\Minimap\\Tracking\\Repair",
+    Innkeeper = "Interface\\Minimap\\Tracking\\Innkeeper",
+    ["Flight Master"] = "Interface\\Minimap\\Tracking\\FlightMaster",
+    ["Food & Drink"] = "Interface\\Minimap\\Tracking\\Food",
+    Reagents = "Interface\\Icons\\INV_Potion_54",
+    ["Trade Supplies"] = "Interface\\Icons\\INV_Crate_01",
     Bags = "Interface\\Icons\\INV_Misc_Bag_08",
     Mounts = "Interface\\Icons\\Ability_Mount_RidingHorse",
     Tabards = "Interface\\Icons\\INV_Shirt_GuildTabard_01",
     ["General Goods"] = "Interface\\Icons\\INV_Misc_Bag_10",
     Quartermaster = "Interface\\Icons\\INV_Misc_Coin_01",
-    Other = "Interface\\Icons\\INV_Misc_QuestionMark",
+    Other = "Interface\\Icons\\INV_Misc_Bag_10",
 }
 
 local function Has(text, needle)
@@ -656,16 +725,25 @@ function Services.TypeLabel(rec)
         if Has(title, "riding") or Has(title, "stable") then return "Riding" end
         if Has(title, "pet") then return "Pet Trainer" end
     end
+    if Has(title, "innkeeper") then
+        return "Innkeeper"
+    end
+    if Has(title, "flight master") or Has(title, "gryphon master") or Has(title, "wind rider") or Has(title, "hippogryph") or Has(title, "bat handler") then
+        return "Flight Master"
+    end
+    if Has(title, "repair") or Has(title, "blacksmith") then
+        return "Repair"
+    end
     if Has(title, "weapon") or Has(title, "bowyer") or Has(title, "gun") or Has(title, "bow") or Has(title, "fletcher") or Has(title, "blade") or Has(title, "axe") or Has(title, "sword") or Has(title, "mace") or Has(title, "staff") or Has(title, "staves") or Has(title, "wand") or Has(title, "dagger") or Has(title, "thrown") or Has(title, "metalsmith") then
         return "Weapons"
     end
     if not Has(title, "supplies") and not Has(title, "supplier") and (Has(title, "armor") or Has(title, "armorer") or Has(title, "shield") or Has(title, "clothier") or Has(title, "cobbler") or Has(title, "robe") or Has(title, "harness") or Has(title, "leather")) then
         return "Armor"
     end
-    if Has(title, "food") or Has(title, "drink") or Has(title, "innkeeper") or Has(title, "bartender") or Has(title, "barmaid") or Has(title, "cook") or Has(title, "baker") or Has(title, "cheese") or Has(title, "wine") or Has(title, "brew") or Has(title, "butcher") or Has(title, "meat") or Has(title, "fruit") or Has(title, "waitress") or Has(title, "ale") or Has(title, "tavern") then
+    if Has(title, "food") or Has(title, "drink") or Has(title, "bartender") or Has(title, "barmaid") or Has(title, "cook") or Has(title, "baker") or Has(title, "cheese") or Has(title, "wine") or Has(title, "brew") or Has(title, "butcher") or Has(title, "meat") or Has(title, "fruit") or Has(title, "waitress") or Has(title, "ale") or Has(title, "tavern") then
         return "Food & Drink"
     end
-    if Has(title, "reagent") or Has(title, "arcane") or Has(title, "poison") or Has(title, "potion") then
+    if Has(title, "reagent") or Has(title, "arcane") or Has(title, "poison") or Has(title, "potion") or Has(title, "alchem") then
         return "Reagents"
     end
     if Has(title, "fish") or Has(title, "tackle") or Has(title, "bait") then
