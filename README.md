@@ -1,68 +1,38 @@
-## Xius Maps
+# Xius Maps
 
-**Xius Maps** replaces the usual world map view with a painted satellite map of Azeroth for **World of Warcraft: Forever**, bundled with built-in GPS routing, multi-floor dungeon maps, and a separate flight map. Press `M` to open and close the world map as usual, and configure everything under `/xmaps`.
+**CurseForge:** [**Download on CurseForge**](https://www.curseforge.com/wow/addons/xius-maps)
 
----
+World map enhancements, multi-floor dungeon maps, boss loot and abilities, GPS routing, flight map, and a toggleable Classic Quest Log built and tested for **WoW Forever**.
 
-### Key Features
+## Features
 
-#### Painted Satellite World Map
-- **Full Azeroth View:** Displays Kalimdor, the Eastern Kingdoms, and the surrounding painted sea—including the Maelstrom and decorative islands.
-- **Fog of War & Interiors:** Keep unexplored areas fogged or toggle the fog off completely. Zooming in reveals cave and city interiors blended into the terrain.
-- **Movable & Resizable:** Freely move and resize the map frame to fit your UI.
-- **Battleground Support:** Automatically opens the active battleground map when inside a battleground; zooming back out returns to the satellite world map.
-- **Comprehensive Pins:** Shows flight points, boats and zeppelins (including both Menethil Harbor boats toward Hillsbrad and Dustwallow Marsh), dungeon and raid entrances, town services, shops, trainers, and vendors.
-- **Smart Click Behavior:** Left-clicking a shop or trainer locates it on the map without hijacking your route. GPS starts on **Ctrl + Left-Click**.
+- **Enhanced World Map (`/xmaps`):** Painted satellite Azeroth map with fog reveal, coordinates, zoom controls, collapsible quest/pin side panel, and a toggleable Classic Quest Log.
+- **Multi-Floor Dungeon Maps:** Dungeon hub with floor layouts, parchment boss routes, 2D boss portraits, boss loot tables, and a **Boss Abilities** sub-tab with tooltips and Shift-click spell linking.
+- **Flight Map & GPS Routing:** Dedicated flight map with flight time estimates and step-by-step GPS route guidance.
 
-#### Side Panel & Player Tracking
-- **Searchable Four-Tab Panel:** Includes a collapsible side panel with search and four tabs: **Quests**, **Shops**, **Trainers**, and **Bosses**.
-- **Parchment Quest Reader:** Clicking a quest keeps the painted map visible and opens the quest text on parchment, complete with live objective progress.
-- **Quick Player Return:** A player arrow directly beneath the map collapse arrow snaps the map right back to the zone you are standing in.
+## Requirements
 
-#### Built-In GPS Routing
-- **Live Route & Arrow:** Draws a route and direction arrow toward your chosen destination with a distance readout.
-- **Auto-Clear:** Automatically clears on arrival, or clear manually at any time by right-clicking.
+- Requires [**Xius Core**](https://www.curseforge.com/wow/addons/xius-core) — Central settings hub, profiles, minimap button, UI styling, QoL, graphics, and diagnostics.
 
-#### Dungeon Maps (`/xdmap`)
-- **Floor Art & Multi-Floor Navigation:** Opens dungeon maps inside the world map using dedicated floor art, with a floor selector menu whenever an instance has multiple floors.
-- **Corridor Routes & Boss Markers:** Draws routes through corridors with numbered bosses, distinct marks for optional and rare bosses, and dashed side routes leading to them.
-- **Clickable Floor Arrows:** On multi-floor dungeons, routes end in a clickable gold arrow—down to advance to the next floor, up to return.
-- **Expanded Coverage:** Covers the classic instances (including upper floors for Blackrock Spire) plus **City of Dalaran**, **The Drowned City**, **Blackmaw Hold**, **Hyjal Summit**, **Alcaz Prison**, **Excavation Site: Wetlands**, **Ruins of Lordaeron**, **The Shaper's Terrace**, **Krol'dok Stronghold**, **The Barrow Deeps**, and **The Hall of Thanes**.
+## Part of the Xius Suite
 
-#### Flight Map (`/xfm`)
-- **Complete Transit Overview:** Shows flight points, routes, boats, zeppelins, the tram, quest markers, and dungeon entrances.
-- **Optional Overlays:** Shops and trainers stay hidden unless toggled on. Supports your player arrow, coordinates, unknown flight points, an in-flight timer, and a Get Off button for multi-stop flights.
+- [**Xius Commerce**](https://www.curseforge.com/wow/addons/xius-commerce) — Unified One Bank, offline alt banking, Auction House tools, and Guild Professions scanner.
+- [**Xius Loot**](https://www.curseforge.com/wow/addons/xius-loot) — Raid/dungeon roll tracker, `softres.it` import, Master Loot tools, FastLoot, trade timers, and CSV history.
+- [**Xius Maps**](https://www.curseforge.com/wow/addons/xius-maps) — World map enhancements, dungeon maps with boss loot/abilities, routes, and toggleable Classic Quest Log.
+- [**Xius Guide**](https://www.curseforge.com/wow/addons/xius-guide) — In-game leveling guides (*Solo Fast* & *Completionist*), quest pins, waypoints, and gear upgrade popups.
+- [**Xius Tracker**](https://www.curseforge.com/wow/addons/xius-xp-and-reputation-tracker) — XP/rep/gold/kills-to-level tracking, buff assignments, missing-buff reminders, kill streaks, and spell upgrade alerts.
+- [**Xius Frames**](https://www.curseforge.com/wow/addons/xius-frames) — Clean, customizable unit, party, and raid frames styled to match the suite.
+- [**Xius Threat Meter**](https://www.curseforge.com/wow/addons/xius-threat-meter) — Lightweight, accurate threat meter for dungeons and raids.
+- [**Xius Marks Bar**](https://www.curseforge.com/wow/addons/xius-marks-bar) — Compact bar for raid markers, ready checks, pull timers, and break timers.
+- [**Xius LFG**](https://www.curseforge.com/wow/addons/xius-lfg) — Looking-for-group browser combined with Xius Chat (spam filter, whisper alerts, and shared chat history).
+- [**Xius ItsDead**](https://www.curseforge.com/wow/addons/xius-itsdead) — Target/kill feedback and integrated nameplates (includes the former *Xius Plates*).
+- [**Xius Tooltip**](https://www.curseforge.com/wow/addons/xius-tooltip) — Enhanced, clean item and unit tooltips.
+- [**Xius GearSet**](https://www.curseforge.com/wow/addons/xius-gearset) — Quick equipment set manager for swapping gear between roles and activities.
 
 ---
 
-### Slash Commands
+## Support
 
-- `/xmaps` — Open Xius Maps settings
-- `/xmaps world` — Open the world map
-- `/xdmap` — Open dungeon maps
-- `/xfm` — Open the flight map
+If you enjoy the Xius addons and want to support ongoing development, consider buying me a coffee: [**buymeacoffee.com/xius**](https://buymeacoffee.com/xius)
 
----
-
-### More from Xius
-
-- **[Xius Core](https://www.curseforge.com/wow/addons/xius-core):** Central configuration hub and QoL suite.
-- **[Xius Tooltip](https://www.curseforge.com/wow/addons/xius-tooltip):** Classic unit and item tooltips with GearScore, class borders, and docked bars.
-- **[Xius Threat Meter](https://www.curseforge.com/wow/addons/xius-threat-meter):** Lightweight aggro tracking.
-- **[Xius XP & Rep Tracker](https://www.curseforge.com/wow/addons/xius-xp-and-reputation-tracker):** Session progress monitoring.
-- **[Xius Marks Bar](https://www.curseforge.com/wow/addons/xius-marks-bar):** Compact raid marking.
-- **[Xius Max Graphics](https://www.curseforge.com/wow/addons/xius-max-graphics):** Engine optimization tool.
-- **[Xius Kill Streak](https://www.curseforge.com/wow/addons/xius-kill-streak):** Combat performance announcements.
-- **[Xius It's Dead](https://www.curseforge.com/wow/addons/xius-its-dead):** DoT lethality and TTK tracker.
-- **[Xius Gear Set](https://www.curseforge.com/wow/addons/xius-gear-set):** Quick equipment set manager.
-- **[Xius Spell Upgrade](https://www.curseforge.com/wow/addons/xius-spell-upgrade):** Action bar spell rank upgrade alerts.
-- **[Xius Debug](https://www.curseforge.com/wow/addons/xius-debug):** Developer diagnostic utility.
-
----
-
-### Links & Support
-
-- **Source Code & Issue Tracker:** [https://github.com/XiusTV/XiusMaps](https://github.com/XiusTV/XiusMaps)
-- **Watch Live on Twitch:** [https://www.twitch.tv/xiustv](https://www.twitch.tv/xiustv)
-
-*Note: This addon was developed by Xius with the assistance of AI coding tools to streamline Lua architecture and WoW: Forever compatibility.*
+- **AI Disclosure:** This addon was developed with the assistance of AI coding tools.
