@@ -260,6 +260,7 @@ local function ApplyHudPos()
     if not hud then
         return
     end
+    if _G.XiusCore.Mover:Defer("MapsFlightDock", ApplyHudPos) then return end
     hud:ClearAllPoints()
     local pos = ns.flightDB and ns.flightDB.flightTimerPos
     if type(pos) == "table" and pos[1] and pos[3] and pos[4] then
@@ -374,6 +375,7 @@ local function ApplyGetOffPos()
     if not btn then
         return
     end
+    if _G.XiusCore.Mover:Defer("MapsLandDock", ApplyGetOffPos) then return end
     btn:ClearAllPoints()
     local pos = ns.flightDB and ns.flightDB.getOffPos
     if type(pos) == "table" and pos[1] and pos[3] and pos[4] then
@@ -408,26 +410,9 @@ local function EnsureGetOffButton()
     btn:RegisterForDrag("LeftButton")
     btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     btn:SetText("Land at next stop")
-    btn:SetScript("OnDragStart", function(self)
-        self:StartMoving()
-    end)
-    btn:SetScript("OnDragStop", function(self)
-        self:StopMovingOrSizing()
-        local db = ns.flightDB or (ns.InitDB() and ns.flightDB)
-        local ok, p, _, rp, x, y = pcall(self.GetPoint, self, 1)
-        p = ok and Safe.String(p) or nil
-        rp = ok and Safe.String(rp) or nil
-        x = ok and Safe.Number(x) or nil
-        y = ok and Safe.Number(y) or nil
-        if p and x and y then
-            db.getOffPos = { p, rp or p, math_floor(x + 0.5), math_floor(y + 0.5) }
-        end
-    end)
     btn:SetScript("OnClick", function(self, button)
         if button == "RightButton" then
-            local db = ns.flightDB or (ns.InitDB() and ns.flightDB)
-            db.getOffPos = nil
-            ApplyGetOffPos()
+            _G.XiusCore.Mover:Reset("MapsLand")
             return
         end
         if not RequestEarlyLanding() then
@@ -454,6 +439,17 @@ local function EnsureGetOffButton()
     btn:Hide()
     state.getOff = btn
     ApplyGetOffPos()
+    local db = ns.flightDB or (ns.InitDB() and ns.flightDB)
+    _G.XiusCore.Mover:BindHUD("MapsLand", btn, {
+        label = "Land at Next Stop", legacyPos = db and db.getOffPos,
+        onSave = function(_, p, rp, x, y)
+            ns.flightDB.getOffPos = {p, rp, math_floor(x + 0.5), math_floor(y + 0.5)}
+        end,
+        onReset = function()
+            ns.flightDB.getOffPos = nil
+            ApplyGetOffPos()
+        end,
+    })
     return btn
 end
 
@@ -545,21 +541,6 @@ local function EnsureHud()
     subFS:SetTextColor(0.95, 0.95, 0.95, 0.95)
     hud.subFS = subFS
 
-    hud:SetScript("OnDragStart", function(self)
-        self:StartMoving()
-    end)
-    hud:SetScript("OnDragStop", function(self)
-        self:StopMovingOrSizing()
-        local db = ns.flightDB or (ns.InitDB() and ns.flightDB)
-        local ok, p, _, rp, x, y = pcall(self.GetPoint, self, 1)
-        p = ok and Safe.String(p) or nil
-        rp = ok and Safe.String(rp) or nil
-        x = ok and Safe.Number(x) or nil
-        y = ok and Safe.Number(y) or nil
-        if p and x and y then
-            db.flightTimerPos = { p, rp or p, math_floor(x + 0.5), math_floor(y + 0.5) }
-        end
-    end)
     hud:SetScript("OnEnter", function(self)
         local f = state.flight
         if not f then
@@ -586,16 +567,23 @@ local function EnsureHud()
     end)
     hud:SetScript("OnMouseUp", function(_, button)
         if button == "RightButton" then
-            local db = ns.flightDB or (ns.InitDB() and ns.flightDB)
-            db.flightTimerPos = nil
-            ApplyHudPos()
+            _G.XiusCore.Mover:Reset("MapsFlight")
         end
     end)
 
+    state.hud = hud
     ApplyHudPos()
+    local db = ns.flightDB or (ns.InitDB() and ns.flightDB)
+    _G.XiusCore.Mover:BindHUD("MapsFlight", hud, {
+        label = "Maps Flight Timer", legacyPos = db and db.flightTimerPos,
+        defaultPoint = "BOTTOM", defaultX = 0, defaultY = 180,
+        onSave = function(_, p, rp, x, y)
+            ns.flightDB.flightTimerPos = {p, rp, math_floor(x + 0.5), math_floor(y + 0.5)}
+        end,
+        onReset = function() ns.flightDB.flightTimerPos = nil end,
+    })
     hud:SetAlpha(0)
     hud:Hide()
-    state.hud = hud
     return hud
 end
 

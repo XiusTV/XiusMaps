@@ -6,6 +6,11 @@
 
 local _, ns = ...
 
+local frameFlags = {
+    stockHide = setmetatable({}, { __mode = "k" }),
+    mapChromeHooked = setmetatable({}, { __mode = "k" }),
+}
+
 local ipairs = ipairs
 local pairs = pairs
 local pcall = pcall
@@ -559,7 +564,10 @@ local function QuestStatusFlags(qid)
         local okF, f = pcall(C_QuestLog.IsFailed, qid)
         failed = okF and Safe.Flag(f) or false
     end
-    if C_QuestLog and C_QuestLog.IsComplete then
+    local snap = ns.QuestSnapshot()
+    if snap and snap.byID[qid] then
+        complete = snap.byID[qid].isComplete
+    elseif C_QuestLog and C_QuestLog.IsComplete then
         local okC, done = pcall(C_QuestLog.IsComplete, qid)
         complete = okC and Safe.Flag(done) or false
     end
@@ -584,6 +592,17 @@ local function QuestStatusFlags(qid)
 end
 
 local function QuestLog()
+    local shared = ns.QuestRows()
+    if shared then
+        if state.statusRevision ~= ns.questRevision then
+            for i = 1, #shared do
+                local row = shared[i]
+                row.failed, row.complete = QuestStatusFlags(row.questID)
+            end
+            state.statusRevision = ns.questRevision
+        end
+        return shared
+    end
     local out = {}
     if not (C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo) then
         return out
@@ -828,7 +847,10 @@ local function UpdateQuestCount()
         return
     end
     local numQuests
-    if C_QuestLog and type(C_QuestLog.GetNumQuestLogEntries) == "function" then
+    local snap = ns.QuestSnapshot()
+    if snap then
+        numQuests = snap.total or snap.count
+    elseif C_QuestLog and type(C_QuestLog.GetNumQuestLogEntries) == "function" then
         local ok, _, q = pcall(C_QuestLog.GetNumQuestLogEntries)
         numQuests = ok and Safe.Number(q) or nil
     elseif type(GetNumQuestLogEntries) == "function" then
@@ -1252,8 +1274,11 @@ end
 
 local function QuestProgress(questID)
     local lines = {}
-    if C_QuestLog and C_QuestLog.GetQuestObjectives then
-        local ok, list = pcall(C_QuestLog.GetQuestObjectives, questID)
+    local snap = ns.QuestSnapshot()
+    local row = snap and snap.byID[questID]
+    if row or (C_QuestLog and C_QuestLog.GetQuestObjectives) then
+        local ok, list = true, row and row.objectives
+        if not list then ok, list = pcall(C_QuestLog.GetQuestObjectives, questID) end
         if ok and type(list) == "table" and not Safe.IsSecret(list) then
             for i = 1, #list do
                 local text = ObjectiveLine(list[i])
@@ -2785,8 +2810,8 @@ local function HideOneStock(frame)
             pcall(frame.SetAlpha, frame, 0)
         end
     end
-    if not frame._xiusStockHide and type(hooksecurefunc) == "function" and frame.Show then
-        frame._xiusStockHide = true
+    if not frameFlags.stockHide[frame] and type(hooksecurefunc) == "function" and frame.Show then
+        frameFlags.stockHide[frame] = true
         hooksecurefunc(frame, "Show", function(self)
             local map = Map()
             if map and FrameShown(map, false) and self.SetAlpha then
@@ -3171,10 +3196,10 @@ local function Build()
         return nil
     end
     local function HookChromeBit(bit)
-        if not (bit and bit.HookScript) or bit._xiusMapChromeHooked then
+        if not (bit and bit.HookScript) or frameFlags.mapChromeHooked[bit] then
             return
         end
-        bit._xiusMapChromeHooked = true
+        frameFlags.mapChromeHooked[bit] = true
         bit:HookScript("OnShow", function(self)
             if state.suiteTab == "loot" then
                 pcall(self.Hide, self)
@@ -3678,21 +3703,18 @@ local function Build()
         end
         ApplyOpen()
         if PaneShouldShow() and state.panel then
-            state.panel:Show()
             if state.panel.SetAlpha then
                 state.panel:SetAlpha(1)
             end
             RaiseQuestPane()
-            LayoutPane()
-            WM.RefreshQuestPane()
-            SyncDefaultLog()
         end
     end
 
     local restoreTimerQueued = false
     local function RestoreQuestPaneSoon()
-        ShowQuestPane()
-        if restoreTimerQueued or not (C_Timer and C_Timer.After) then
+    if restoreTimerQueued then return end
+    ShowQuestPane()
+    if not (C_Timer and C_Timer.After) then
             return
         end
         restoreTimerQueued = true
@@ -3728,11 +3750,10 @@ local function Build()
 
     WM.ShowQuestPane = RestoreQuestPaneSoon
     WM.ShowQuestPaneNow = ShowQuestPane
-    ns.AfterWorldMapShow(RestoreQuestPaneSoon, "WorldQuestPane:RestoreQuestPaneSoon")
     if type(ToggleQuestLog) == "function" and hooksecurefunc and not WM._xiusToggleQuestLogHook then
         WM._xiusToggleQuestLogHook = true
         hooksecurefunc("ToggleQuestLog", function()
-            RestoreQuestPaneSoon()
+            if not PaneOnScreen() then RestoreQuestPaneSoon() end
         end)
     end
     ns.AfterWorldMapHide(function()
@@ -3781,7 +3802,7 @@ local function Build()
             end
         end)
     end
-    ApplyOpen()
+    if not state.buildingForShow then ApplyOpen() end
     local core = _G.XiusCore or _G.XiusUI
     if core and type(core.RefreshQuestCollapser) == "function" then
         pcall(core.RefreshQuestCollapser, core)
@@ -3998,12 +4019,13 @@ local loader = CreateFrame("Frame")
 loader:RegisterEvent("PLAYER_LOGIN")
 loader:RegisterEvent("ADDON_LOADED")
 loader:RegisterEvent("PLAYER_REGEN_ENABLED")
-loader:RegisterEvent("WORLD_MAP_OPEN")
 
 local function IsQuestInLog(qid)
     if not qid then
         return false
     end
+    local snap = ns.QuestSnapshot()
+    if snap then return snap.byID[qid] ~= nil end
     if C_QuestLog and C_QuestLog.GetLogIndexForQuestID then
         local ok, idx = pcall(C_QuestLog.GetLogIndexForQuestID, qid)
         if ok and Safe.Number(idx) then
@@ -4026,17 +4048,24 @@ end
 
 local function SetQuestPaneLiveEvents(active)
     if active then
-        loader:RegisterEvent("QUEST_LOG_UPDATE")
-        pcall(loader.RegisterEvent, loader, "QUEST_REMOVED")
-        pcall(loader.RegisterEvent, loader, "QUEST_WATCH_UPDATE")
-        pcall(loader.RegisterEvent, loader, "QUEST_TURNED_IN")
-        if loader.RegisterUnitEvent then
-            pcall(loader.RegisterUnitEvent, loader, "UNIT_QUEST_LOG_CHANGED", "player")
+        local core = _G.XiusCore
+        if core and core.RegisterCallback and ns.QuestSnapshot() then
+            core:RegisterCallback("XIUS_QUESTLOG_UPDATED", loader, state.onQuestUpdate)
         else
-            pcall(loader.RegisterEvent, loader, "UNIT_QUEST_LOG_CHANGED")
+            loader:RegisterEvent("QUEST_LOG_UPDATE")
+            pcall(loader.RegisterEvent, loader, "QUEST_REMOVED")
+            pcall(loader.RegisterEvent, loader, "QUEST_TURNED_IN")
+            if loader.RegisterUnitEvent then
+                pcall(loader.RegisterUnitEvent, loader, "UNIT_QUEST_LOG_CHANGED", "player")
+            else
+                pcall(loader.RegisterEvent, loader, "UNIT_QUEST_LOG_CHANGED")
+            end
         end
+        pcall(loader.RegisterEvent, loader, "QUEST_WATCH_UPDATE")
         return
     end
+    local core = _G.XiusCore
+    if core and core.UnregisterCallback then core:UnregisterCallback("XIUS_QUESTLOG_UPDATED", loader) end
     loader:UnregisterEvent("QUEST_LOG_UPDATE")
     pcall(loader.UnregisterEvent, loader, "QUEST_REMOVED")
     pcall(loader.UnregisterEvent, loader, "QUEST_WATCH_UPDATE")
@@ -4094,11 +4123,22 @@ local function QueueLiveQuestRefresh(removedID)
     end
 end
 
+state.onQuestUpdate = function() QueueLiveQuestRefresh() end
 ns.AfterWorldMapShow(function()
     SetQuestPaneLiveEvents(true)
     state.questVersion = (state.questVersion or 0) + 1
     state.paneDirty = true
-end, "WorldQuestPane:LiveEvents")
+    if InCombatLockdown and InCombatLockdown() then
+        state.pendingQuestLogRefresh = true
+        return
+    end
+    if not state.panel then
+        state.buildingForShow = true
+        Build()
+        state.buildingForShow = nil
+    end
+    if WM.ShowQuestPane then WM.ShowQuestPane() end
+end, "WorldQuestPane:Open")
 
 ns.AfterWorldMapHide(function()
     SetQuestPaneLiveEvents(false)
@@ -4111,34 +4151,13 @@ loader:SetScript("OnEvent", function(self, event, name)
             RunLiveQuestRefresh()
         end
         if Map() and FrameShown(Map(), true) then
-            ApplyOpen()
-            if WM.ShowQuestPaneNow then
-                WM.ShowQuestPaneNow()
-            end
-        end
-        return
-    end
-    if event == "WORLD_MAP_OPEN" then
-        SetQuestPaneLiveEvents(true)
-        if not state.panel then
-            Build()
-        end
-        if WM.ShowQuestPane then
-            WM.ShowQuestPane()
-        elseif C_Timer and C_Timer.After then
-            C_Timer.After(0, function()
-                if not state.panel then
-                    Build()
-                end
-                if WM.ShowQuestPane then
-                    WM.ShowQuestPane()
-                end
-            end)
+            if not state.panel then Build() end
+            if WM.ShowQuestPaneNow then WM.ShowQuestPaneNow() else ApplyOpen() end
         end
         return
     end
     if event == "QUEST_REMOVED" or event == "QUEST_LOG_UPDATE" or event == "QUEST_WATCH_UPDATE" or event == "UNIT_QUEST_LOG_CHANGED" or event == "QUEST_TURNED_IN" then
-        if event == "UNIT_QUEST_LOG_CHANGED" and name and name ~= "player" then
+        if event == "UNIT_QUEST_LOG_CHANGED" and (Safe.IsSecret(name) or (name and name ~= "player")) then
             return
         end
         local removedID = (event == "QUEST_REMOVED" or event == "QUEST_TURNED_IN") and Safe.Number(name) or nil

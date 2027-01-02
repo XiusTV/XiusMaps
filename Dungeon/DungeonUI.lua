@@ -1564,14 +1564,16 @@ local function EnsureEmbedded()
         end
     end)
 
+local dungeonHookedToggles = setmetatable({}, { __mode = "k" })
+
     f:HookScript("OnShow", function()
         if ns.WorldMap and ns.WorldMap.SyncQuestPane then
             ns.WorldMap.SyncQuestPane()
         end
         local toggle = WorldMapFrame and WorldMapFrame.SidePanelToggle
         if toggle and not (InCombatLockdown and InCombatLockdown()) then
-            if not toggle._xiusDungeonHooked and toggle.Show then
-                toggle._xiusDungeonHooked = true
+            if not dungeonHookedToggles[toggle] and toggle.Show then
+                dungeonHookedToggles[toggle] = true
                 hooksecurefunc(toggle, "Show", function(btn)
                     if hostFrame and hostFrame:IsShown() and not (InCombatLockdown and InCombatLockdown()) then
                         if securecallfunction then
@@ -2971,17 +2973,43 @@ function Dungeon.ResetPosition()
 end
 
 local mapWatch = CreateFrame("Frame")
+local mapWatchInInstance = false
 mapWatch:RegisterEvent("PLAYER_LOGIN")
 mapWatch:RegisterEvent("ADDON_LOADED")
-mapWatch:RegisterEvent("ZONE_CHANGED")
-mapWatch:RegisterEvent("ZONE_CHANGED_INDOORS")
 mapWatch:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 mapWatch:RegisterEvent("PLAYER_ENTERING_WORLD")
 mapWatch:RegisterEvent("PLAYER_REGEN_ENABLED")
 mapWatch:RegisterEvent("WORLD_MAP_OPEN")
+
+local function SyncMapWatchInstanceEvents()
+    local inside, kind = false, nil
+    if IsInInstance then
+        local ok, a, b = pcall(IsInInstance)
+        if ok then
+            inside = a and true or false
+            kind = (type(b) == "string") and b or nil
+        end
+    end
+    local want = inside and (kind == "party" or kind == "raid")
+    if want == mapWatchInInstance then
+        return
+    end
+    mapWatchInInstance = want
+    if want then
+        pcall(mapWatch.RegisterEvent, mapWatch, "ZONE_CHANGED")
+        pcall(mapWatch.RegisterEvent, mapWatch, "ZONE_CHANGED_INDOORS")
+    else
+        pcall(mapWatch.UnregisterEvent, mapWatch, "ZONE_CHANGED")
+        pcall(mapWatch.UnregisterEvent, mapWatch, "ZONE_CHANGED_INDOORS")
+    end
+end
+
 mapWatch:SetScript("OnEvent", function(_, event, name)
     if event == "ADDON_LOADED" and name ~= "Blizzard_WorldMap" and name ~= "XiusMaps" then
         return
+    end
+    if event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
+        SyncMapWatchInstanceEvents()
     end
     if WorldMapFrame and not mapWatch.hooked then
         mapWatch.hooked = true

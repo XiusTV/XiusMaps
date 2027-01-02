@@ -430,10 +430,13 @@ end
 
 function WM.ToggleSearch()
     if WorldMapFrame and not WorldMapFrame:IsShown() then
+        if _G.InCombatLockdown and _G.InCombatLockdown() then
+            return
+        end
         if _G.ToggleWorldMap then
             pcall(_G.ToggleWorldMap)
         else
-            WorldMapFrame:Show()
+            pcall(WorldMapFrame.Show, WorldMapFrame)
         end
     end
     local f = EnsurePanel()

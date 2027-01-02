@@ -231,6 +231,7 @@ local function SavePoint(frame, key)
 end
 
 local function RestorePoint(frame, key, fallbackX, fallbackY)
+    if _G.XiusCore.Mover:Defer(frame, function() RestorePoint(frame, key, fallbackX, fallbackY) end) then return end
     local saved = DB()[key]
     frame:ClearAllPoints()
     if type(saved) == "table" and saved[1] and saved[3] and saved[4] then
@@ -244,7 +245,6 @@ local function EnsureUiVersion()
     local db = DB()
     if db.gpsUiVersion ~= 3 then
         db.gpsUiVersion = 3
-        db.gpsArrowPos = nil
         db.gpsPopupPos = nil
     end
 end
@@ -474,16 +474,13 @@ local function EnsureArrow()
         GPS.Clear()
     end)
 
-    f:SetScript("OnDragStart", function(self)
-        if DB().gpsLockArrow then
-            return
-        end
-        self:StartMoving()
-    end)
-    f:SetScript("OnDragStop", function(self)
-        self:StopMovingOrSizing()
-        SavePoint(self, "gpsArrowPos")
-    end)
+    _G.XiusCore.Mover:BindHUD("MapsGPS", f, {
+        label = "Maps GPS Arrow", legacyPos = DB().gpsArrowPos,
+        defaultPoint = "CENTER", defaultX = 0, defaultY = 168,
+        canDrag = function() return not DB().gpsLockArrow end,
+        onSave = function(arrow) SavePoint(arrow, "gpsArrowPos") end,
+        onReset = function() DB().gpsArrowPos = nil end,
+    })
     f:SetScript("OnClick", function(_, button)
         if button == "RightButton" then
             GPS.Clear()
@@ -2689,6 +2686,7 @@ end
 
 function GPS.ResetArrow()
     local db = DB()
+    _G.XiusCore.Mover:ClearSavedPosition("MapsGPS")
     db.gpsArrowPos = nil
     db.gpsPopupPos = nil
     local core = _G.XiusCore or _G.XiusUI

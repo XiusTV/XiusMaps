@@ -67,6 +67,8 @@ local function ReadObjectives(questID)
 end
 
 function Quests.GetLog()
+    local shared = ns.QuestRows()
+    if shared then return shared end
     local out = {}
     if not (C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo) then
         return out

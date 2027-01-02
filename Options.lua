@@ -57,6 +57,21 @@ local function BuildWorld(api, w)
         w.enabled = v ~= "classic"
         ns.ApplyWorldSettings()
     end)
+    api:AddCheckbox("Square Minimap", function()
+        local sm = _G.XiusCore and _G.XiusCore.SquareMinimap
+        if sm and type(sm.IsEnabled) == "function" then
+            return sm.IsEnabled()
+        end
+        return (type(_G.XiusCoreDB) == "table" and type(_G.XiusCoreDB.qol) == "table" and _G.XiusCoreDB.qol.squareMinimap == true) and true or false
+    end, function(v)
+        local sm = _G.XiusCore and _G.XiusCore.SquareMinimap
+        if sm and type(sm.SetEnabled) == "function" then
+            sm.SetEnabled(v and true or false)
+        elseif type(_G.XiusCoreDB) == "table" then
+            _G.XiusCoreDB.qol = _G.XiusCoreDB.qol or {}
+            _G.XiusCoreDB.qol.squareMinimap = v and true or false
+        end
+    end, "Replaces the round minimap mask and ring with a crisp square border matching the active UI Style, and reports SQUARE to minimap button addons.")
     api:AddCheckbox("Flight points", function() return w.showFlights ~= false end, function(v)
         w.showFlights = v and true or false
         ns.ApplyWorldSettings()
@@ -97,6 +112,37 @@ local function BuildWorld(api, w)
         w.classicQuestLog = v and true or false
         ns.ApplyWorldSettings()
     end, "Open a standalone Classic two-pane Quest Log window with L instead of attaching the Quest Log to the World Map. Applies immediately out of combat.")
+    api:AddSection("Rares & Treasures")
+    api:AddCheckbox("Rare NPCs", function() return w.showRares ~= false end, function(v)
+        w.showRares = v and true or false
+        if ns.WorldMap then ns.WorldMap.pinsDirty = true end
+        ns.ApplyWorldSettings()
+    end, "Show WoW Forever rare NPC spawn badges with loot and respawn tooltips on zone maps.")
+    api:AddCheckbox("Treasures & containers", function() return w.showTreasures ~= false end, function(v)
+        w.showTreasures = v and true or false
+        if ns.WorldMap then ns.WorldMap.pinsDirty = true end
+        ns.ApplyWorldSettings()
+    end, "Show treasure chest and collectible spawn badges on zone maps.")
+    api:AddCheckbox("Events", function() return w.showEvents ~= false end, function(v)
+        w.showEvents = v and true or false
+        if ns.WorldMap then ns.WorldMap.pinsDirty = true end
+        ns.ApplyWorldSettings()
+    end, "Show world event spawn badges on zone maps when available.")
+    api:AddCheckbox("Nearby rare alerts", function() return w.rareAlerts ~= false end, function(v)
+        w.rareAlerts = v and true or false
+    end, "Show a compact alert toast and sound when a tracked rare NPC or treasure is detected nearby.")
+    api:AddDropdown("Rare & treasure pin size", {
+        { value = 0.8, text = "80%" },
+        { value = 1.0, text = "100%" },
+        { value = 1.25, text = "125%" },
+        { value = 1.5, text = "150%" },
+    }, function()
+        return w.rarePinScale or 1.0
+    end, function(v)
+        w.rarePinScale = tonumber(v) or 1.0
+        if ns.WorldMap then ns.WorldMap.pinsDirty = true end
+        ns.ApplyWorldSettings()
+    end)
     api:AddSection("Shops & Trainers")
     api:AddCheckbox("Shops, trainers, and vendors", function() return w.showServices ~= false end, function(v)
         w.showServices = v and true or false

@@ -37,22 +37,11 @@ ns.Options = {}
 local wmShowCbs = {}
 local wmHideCbs = {}
 local wmHooksInstalled = false
-local wmLastShowT = -1
-local wmLastHideT = -1
+local wmVisible
 
 local function FireWorldMapCallbacks(list, isShow)
-    local now = GetTime and GetTime() or 0
-    if isShow then
-        if now == wmLastShowT then
-            return
-        end
-        wmLastShowT = now
-    else
-        if now == wmLastHideT then
-            return
-        end
-        wmLastHideT = now
-    end
+    if wmVisible == isShow then return end
+    wmVisible = isShow
     local debugTiming = isShow and _G.XiusCore and _G.XiusCore.debugMode and _G.debugprofilestop
     local t0 = debugTiming and _G.debugprofilestop() or nil
     for i = 1, #list do
@@ -132,6 +121,37 @@ function ns.AfterWorldMapHide(callback)
     return wmHooksInstalled
 end
 
+_G.XiusMaps = _G.XiusMaps or {}
+_G.XiusMaps.AfterWorldMapShow = ns.AfterWorldMapShow
+_G.XiusMaps.AfterWorldMapHide = ns.AfterWorldMapHide
+
+function ns.QuestSnapshot()
+    local core = _G.XiusCore
+    local cache = core and core.UseService and core:UseService("QuestCache")
+    local snap = cache and cache.Get and cache:Get()
+    if snap and snap.revision and snap.entries and snap.byID then return snap end
+end
+
+-- Both views need the same localized objective strings and zone headers.
+function ns.QuestRows()
+    local snap = ns.QuestSnapshot()
+    if not snap then return end
+    if ns.questRevision == snap.revision then return ns.questRows end
+    local rows = {}
+    for i = 1, #snap.entries do
+        local row = snap.entries[i]
+        local objectives = {}
+        for j = 1, #row.objectives do
+            local text = row.objectives[j].text
+            if text and text ~= "" then objectives[#objectives + 1] = text end
+        end
+        rows[i] = { questID = row.questID, title = row.title, level = row.level,
+            zone = row.zone or "", complete = row.isComplete, objectives = objectives }
+    end
+    ns.questRows, ns.questRevision = rows, snap.revision
+    return rows
+end
+
 local Safe = ns.Safe
 local Data = ns.Data
 local Theme = ns.Theme
@@ -150,6 +170,11 @@ Data.DEFAULTS = {
         shopGroup = "typezone",
         trainerGroup = "typezone",
         showServices = true,
+        showRares = true,
+        showTreasures = true,
+        showEvents = true,
+        rarePinScale = 1.0,
+        rareAlerts = true,
     },
     dungeon = {
         enabled = true,

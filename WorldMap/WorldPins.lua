@@ -1740,6 +1740,9 @@ function WM.UpdatePins(parent, map, host, cw, ch)
         if WM.HideExternalPatrols then
             WM.HideExternalPatrols()
         end
+        if WM.HideRares then
+            WM.HideRares()
+        end
         SyncDuplicateTownsfolk(false, false, false)
         return
     end
@@ -1787,6 +1790,9 @@ function WM.UpdatePins(parent, map, host, cw, ch)
     end
     if WM.DrawExternalPatrols then
         WM.DrawExternalPatrols(parent, host, cw, ch, invScale)
+    end
+    if WM.DrawRares then
+        WM.DrawRares(parent, host, cw, ch, invScale)
     end
     if WM.UpdateOverlays then
         WM.UpdateOverlays(parent, map, host, cw, ch, zoom, invScale)
@@ -2719,7 +2725,11 @@ end)
 
 _G.XiusMaps = _G.XiusMaps or {}
 _G.XiusMaps.RefreshWorldPins = function()
-    if WM.RefreshPins then
-        WM.RefreshPins()
+    WM.pinsDirty = true
+    -- WorldCanvas defers drawing until the map is visible and combat ends.
+    if WM.Refresh then
+        WM.Refresh()
+    else
+        WM.pendingPinUpdate = true
     end
 end

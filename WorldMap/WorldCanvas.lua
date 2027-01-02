@@ -1942,9 +1942,8 @@ local function FadeBlizzardOverlays(self, active)
 end
 
 local CanvasProvider = {}
-local RaiseMarkerLayer, HideMarkerMapButtons, SyncMarkerIcons, QueueMarkerRestore
+local QueueMapIconRefresh
 local UpdateWorldCoords
-local KeepQuestIconsAbovePainted
 
 function CanvasProvider:GetMap()
     return self.owningMap or _G.WorldMapFrame
@@ -2320,13 +2319,11 @@ function CanvasProvider:Draw()
     end
     SetCanvasTileBackground(map, not active)
     FadeBlizzardOverlays(self, active)
-    HideMarkerMapButtons()
     if self.classicPinLayer then
         self.classicPinLayer:SetShown(not active and mapID ~= nil and Geometry.IsSupportedHost(mapID) and Geometry.GetWorldRect(mapID) ~= nil)
     end
     if not active then
         -- Classic map keeps the same pins, caves, and coordinates. Only the painted art stays off.
-        SyncMarkerIcons(false)
         local featureHost = mapID ~= nil and Geometry.IsSupportedHost(mapID) and Geometry.GetWorldRect(mapID) ~= nil
         if featureHost and self.classicPinLayer then
             local canvas = map:GetCanvas()
@@ -2386,13 +2383,10 @@ function CanvasProvider:Draw()
         if WM.UpdatePins then
             WM.UpdatePins(self.pinLayer, map, self.host, cw, ch)
         end
-        SyncMarkerIcons(true)
-        KeepQuestIconsAbovePainted()
         if WM.SyncDuplicateTownsfolk then
             WM.SyncDuplicateTownsfolk()
         end
-        HideMarkerMapButtons()
-        QueueMarkerRestore()
+        QueueMapIconRefresh()
     end
     UpdateWorldCoords(map, true)
     if t0 and _G.debugprofilestop then
@@ -2422,333 +2416,24 @@ function CanvasProvider:Draw()
     end
 end
 
-HideMarkerMapButtons = function()
-end
-
-RaiseMarkerLayer = function()
-end
-
-local markerRestoreQueued = false
-local markerLevelSet = nil
-local markerSources = nil
-local markerTouched = {}
-local markerReadyHooked = false
-
-local function MarkerAPI()
-    local marker = ns.MarkerGlobal and ns.MarkerGlobal()
-    local api = marker and marker.API
-    if type(api) == "table" and api.isReady then
-        return api
-    end
-    return nil
-end
-
-local function MarkerSourceMaps()
-    if markerSources then
-        return markerSources
-    end
-    if not (C_Map and C_Map.GetMapChildrenInfo) then
-        return nil
-    end
-    local list, seen = {}, {}
-    local function Add(mapID)
-        mapID = Safe.Number(mapID)
-        if mapID and mapID > 0 and mapID % 1 == 0 and not seen[mapID] then
-            seen[mapID] = true
-            list[#list + 1] = mapID
-        end
-    end
-    Add(Geometry.WorldMapID())
-    Add(1414)
-    Add(1415)
-    local ok, kids = pcall(C_Map.GetMapChildrenInfo, Geometry.WorldMapID(), nil, true)
-    if ok and type(kids) == "table" and not Safe.IsSecret(kids) then
-        for i = 1, #kids do
-            local info = kids[i]
-            if type(info) == "table" then
-                Add(info.mapID)
-            end
-        end
-    end
-    if #list > 3 then
-        markerSources = list
-    end
-    return list
-end
-
-local function ClearMarkerProjection(host)
-    local api = MarkerAPI()
-    local touched = host and markerTouched[host]
-    if not touched then
-        return
-    end
-    if api then
-        if touched.view and type(api.ClearWorldMapViewport) == "function" then
-            pcall(api.ClearWorldMapViewport, host)
-        end
-        if type(api.ClearWorldMapZoneTransform) == "function" then
-            for source in pairs(touched.sources) do
-                pcall(api.ClearWorldMapZoneTransform, source, host)
-            end
-        end
-    end
-    markerTouched[host] = nil
-end
-
-local function ClearAllMarkerProjection()
-    local hosts = {}
-    for host in pairs(markerTouched) do
-        hosts[#hosts + 1] = host
-    end
-    for i = 1, #hosts do
-        ClearMarkerProjection(hosts[i])
-    end
-end
-
--- Keep the existing icon placement. Only widen the viewport so icons stay
--- visible when the painted map shows land outside the current map's 0-1 area.
-local function ApplyMarkerProjection()
-    if InCombatLockdown and InCombatLockdown() then
-        return
-    end
-    local api = MarkerAPI()
-    local host = provider and provider.host
-    local map = provider and provider.GetMap and provider:GetMap()
-    if not api then
-        return
-    end
-    if not host then
-        return
-    end
-    if not map then
-        return
-    end
-    for oldHost in pairs(markerTouched) do
-        if oldHost ~= host then
-            ClearMarkerProjection(oldHost)
-        end
-    end
-    local touched = markerTouched[host]
-    if not touched then
-        touched = { sources = {}, view = nil }
-        markerTouched[host] = touched
-    end
-
-    -- Place every zone on the current map, the same way a stitched satellite map
-    -- keeps quest icons in zones the player has not opened. World map 947
-    -- already uses the stored world positions.
-    if host ~= Geometry.WorldMapID() and type(api.SetWorldMapZoneTransform) == "function" then
-        local placed = 0
-        for _ in pairs(touched.sources) do
-            placed = placed + 1
-        end
-        if placed == 0 then
-            local hl, hr, ht, hb = Geometry.GetWorldRect(host)
-            local sources = MarkerSourceMaps()
-            if hl and hr and hb and ht and hr > hl and hb > ht and sources and #sources > 3 then
-                for i = 1, #sources do
-                    local zone = sources[i]
-                    if zone ~= host and zone ~= Geometry.WorldMapID() and zone ~= 1414 and zone ~= 1415 then
-                        local zl, zr, zt, zb = Geometry.GetWorldRect(zone)
-                        if zl and zr and zt and zb then
-                            local leftEdge, rightEdge = math_min(zl, zr), math_max(zl, zr)
-                            local topEdge, bottomEdge = math_min(zt, zb), math_max(zt, zb)
-                            local left = (leftEdge - hl) / (hr - hl)
-                            local top = (topEdge - ht) / (hb - ht)
-                            local width = (rightEdge - leftEdge) / (hr - hl)
-                            local height = (bottomEdge - topEdge) / (hb - ht)
-                            if width > 0 and height > 0 then
-                                local ok, applied = pcall(api.SetWorldMapZoneTransform, zone, host, left, top, width, height)
-                                if ok and applied ~= false then
-                                    touched.sources[zone] = true
-                                    placed = placed + 1
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    if host == Geometry.WorldMapID() then
-        if touched.view and type(api.ClearWorldMapViewport) == "function" then
-            pcall(api.ClearWorldMapViewport, host)
-            touched.view = nil
-        end
-        return
-    end
-
-    if type(api.SetWorldMapViewport) == "function" then
-        local left, top, right, bottom = Geometry.View(map)
-        if not (left and top and right and bottom and right > left and bottom > top) then
-            left, top, right, bottom = 0, 0, 1, 1
-        end
-        local view = touched.view
-        local covered = view
-            and left >= view.minX and top >= view.minY
-            and right <= view.maxX and bottom <= view.maxY
-        if not covered then
-            local padX = math_max(0.5, (right - left) * 0.75)
-            local padY = math_max(0.5, (bottom - top) * 0.75)
-            local minX = math_min(-0.5, left - padX)
-            local minY = math_min(-0.5, top - padY)
-            local maxX = math_max(1.5, right + padX)
-            local maxY = math_max(1.5, bottom + padY)
-            local ok, applied = pcall(api.SetWorldMapViewport, host, minX, minY, maxX, maxY)
-            if ok and applied ~= false then
-                touched.view = { minX = minX, minY = minY, maxX = maxX, maxY = maxY }
-            end
-        end
-    end
-end
-
-local function HookMarkerReady()
-    if markerReadyHooked then
-        return
-    end
-    local marker = ns.MarkerGlobal and ns.MarkerGlobal()
-    local api = marker and marker.API
-    if not (api and type(api.RegisterOnReady) == "function") then
-        return
-    end
-    markerReadyHooked = true
-    pcall(api.RegisterOnReady, function()
-        if provider and provider.host and provider.frame and provider.frame:IsShown() then
-            SyncMarkerIcons(true)
-            if WM.RefreshMapIcons then
-                WM.RefreshMapIcons()
-            end
-        end
-    end)
-end
-
-local function SoftenPassThrough(frame)
-    -- Replacing SetPassThroughButtons taints the map button and blocks protected calls.
-    return
-end
-
-local function SoftenMapIconPassThrough(map)
-    map = map or _G.WorldMapFrame
-    if not (map and map.GetCanvas) then
-        return
-    end
-    local canvas = map:GetCanvas()
-    if not (canvas and canvas.GetChildren) then
-        return
-    end
-    local kids = { canvas:GetChildren() }
-    for i = 1, #kids do
-        local child = kids[i]
-        SoftenPassThrough(child)
-        if child and child.GetChildren then
-            local grand = { child:GetChildren() }
-            for j = 1, #grand do
-                SoftenPassThrough(grand[j])
-            end
-        end
-    end
-end
-
-local function LayoutMarkerPins(map)
-    SoftenMapIconPassThrough(map)
-end
-
-KeepQuestIconsAbovePainted = function()
-    local api = MarkerAPI()
-    if not (api and provider and provider.pinLayer and provider.frame and provider.frame:IsShown()) then
-        return
-    end
-    if type(api.SetWorldMapIconBaseFrameLevel) ~= "function" then
-        return
-    end
-    local top = provider.pinLayer:GetFrameLevel() or 2010
-    local base = math_max(2016, top + 2)
-    if base > 8900 then
-        base = 8900
-    end
-    if markerLevelSet ~= base then
-        local ok, applied = pcall(api.SetWorldMapIconBaseFrameLevel, base, base)
-        if ok and applied ~= false then
-            markerLevelSet = base
-        end
-    end
-end
-
-SyncMarkerIcons = function(active)
-    if InCombatLockdown and InCombatLockdown() then
-        return
-    end
-    local api = MarkerAPI()
-    if not active then
-        ClearAllMarkerProjection()
-        if markerLevelSet and api and api.ClearWorldMapIconBaseFrameLevel then
-            pcall(api.ClearWorldMapIconBaseFrameLevel)
-        end
-        markerLevelSet = nil
-        return
-    end
-    if not (provider and provider.frame and provider.frame:IsShown()) then
-        return
-    end
-    RaiseMarkerLayer(provider.frame)
-    LayoutMarkerPins(provider.frame)
-    HookMarkerReady()
-    if not api then
-        return
-    end
-    ApplyMarkerProjection()
-    if type(api.SetWorldMapIconBaseFrameLevel) ~= "function" then
-        return
-    end
-    local top = 2010
-    if provider.pinLayer and provider.pinLayer.GetFrameLevel then
-        top = provider.pinLayer:GetFrameLevel() or top
-    end
-    local base = math_max(2016, top + 2)
-    if base > 8900 then
-        base = 8900
-    end
-    if markerLevelSet ~= base then
-        local ok, applied = pcall(api.SetWorldMapIconBaseFrameLevel, base, base)
-        if ok and applied ~= false then
-            markerLevelSet = base
-        end
-    end
-end
-
-local function RestoreMarkerWorldIcons()
-    if InCombatLockdown and InCombatLockdown() then
-        return
-    end
+function WM.RefreshMapIcons()
+    if InCombatLockdown and InCombatLockdown() then return end
     local map = _G.WorldMapFrame
-    if not (map and map.IsShown and map:IsShown() and provider and provider.frame and provider.frame:IsShown()) then
-        SyncMarkerIcons(false)
-        return
-    end
-    SyncMarkerIcons(true)
-    if WM.SyncDuplicateTownsfolk then
+    if map and map:IsShown() and provider and provider.frame and provider.frame:IsShown()
+        and WM.SyncDuplicateTownsfolk then
         WM.SyncDuplicateTownsfolk()
     end
-    SoftenMapIconPassThrough(map)
-    ApplyMarkerProjection()
-    RaiseMarkerLayer(provider.frame)
-    LayoutMarkerPins(map)
-    SyncMarkerIcons(true)
 end
 
-function WM.RefreshMapIcons()
-    RestoreMarkerWorldIcons()
-end
-
-QueueMarkerRestore = function()
-    if markerRestoreQueued then
+local mapIconRefreshQueued = false
+QueueMapIconRefresh = function()
+    if mapIconRefreshQueued then
         return
     end
-    markerRestoreQueued = true
+    mapIconRefreshQueued = true
     local function Run()
-        markerRestoreQueued = false
-        RestoreMarkerWorldIcons()
+        mapIconRefreshQueued = false
+        WM.RefreshMapIcons()
     end
     if C_Timer and C_Timer.After then
         C_Timer.After(0, Run)
@@ -2835,32 +2520,6 @@ local function MapTitleName(map)
         end
     end
     return "Map & Quest Log"
-end
-
-local function ScrubMarkerTitle(map)
-    local border = map and map.BorderFrame
-    if not border then
-        return
-    end
-    local title = (coordLabel and coordLabel:IsShown()) and "" or MapTitleName(map)
-    if border.GetTitle then
-        local ok, text = pcall(border.GetTitle, border)
-        if ok and type(text) == "string" and text:find("Cursor:", 1, true) and border.SetTitle then
-            pcall(border.SetTitle, border, title)
-        end
-    end
-    if border.GetRegions then
-        local regions = { border:GetRegions() }
-        for i = 1, #regions do
-            local region = regions[i]
-            if region and region ~= coordLabel and region.GetText and region.SetText then
-                local ok, text = pcall(region.GetText, region)
-                if ok and type(text) == "string" and text:find("Cursor:", 1, true) then
-                    pcall(region.SetText, region, title)
-                end
-            end
-        end
-    end
 end
 
 local coordHost
@@ -3053,7 +2712,6 @@ function CanvasProvider:OnHide()
     if ViewingBattlegroundMap(self:GetMap()) then
         return
     end
-    SyncMarkerIcons(false)
     UpdateWorldCoords(nil, false)
 end
 
@@ -3116,12 +2774,6 @@ function CanvasProvider:OnCanvasScaleChanged()
     end
     if WM.held then
         return
-    end
-    if self.frame then
-        SyncMarkerIcons(self.host ~= nil)
-        if self.host then
-            ApplyMarkerProjection()
-        end
     end
     if IsEnabled() and (not self.host or not (self.frame and self.frame:IsShown())) then
         QueueCoalescedDraw()
@@ -3193,11 +2845,9 @@ function CanvasProvider:OnCanvasPanChanged()
         end
         UpdateTiles(self)
         if not (InCombatLockdown and InCombatLockdown()) then
-            SyncMarkerIcons(true)
             if WM.SyncDuplicateTownsfolk then
                 WM.SyncDuplicateTownsfolk()
             end
-            ApplyMarkerProjection()
         end
     elseif not IsEnabled() then
         self:Draw()
@@ -3242,7 +2892,6 @@ function WM.SetHeld(held, deferDraw)
             provider:Draw()
         end
         if provider.frame then
-            LayoutMarkerPins(provider.frame)
         end
     end
 end
@@ -3269,7 +2918,7 @@ function WM.FlushPendingPins()
     if provider and provider.Draw then
         provider:Draw()
     end
-    RestoreMarkerWorldIcons()
+    WM.RefreshMapIcons()
 end
 
 function WM.Refresh()
@@ -3284,7 +2933,7 @@ function WM.Refresh()
     if provider then
         provider:Draw()
     end
-    RestoreMarkerWorldIcons()
+    WM.RefreshMapIcons()
 end
 
 local hooksInstalled = false
@@ -3394,8 +3043,7 @@ local function Attach()
                     WM.RefreshZoom()
                 end
             end
-            HideMarkerMapButtons()
-            QueueMarkerRestore()
+            QueueMapIconRefresh()
             if WM._coordWatch then
                 WM._coordWatch:Show()
             end
